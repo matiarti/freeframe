@@ -1,0 +1,33 @@
+{
+  "name": "paraframe-clone",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n web,api \"vite\" \"node --env-file-if-exists=.env server/server.mjs\"",
+    "dev:mock": "concurrently -n web,api \"vite\" \"MOCK=1 node server/server.mjs\"",
+    "test": "node server/validate.test.mjs && node server/chat.test.mjs && node server/server.test.mjs",
+    "test:capture": "node server/capture.itest.mjs",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "@fluxui-dev/react": "^0.0.1-beta",
+    "@tailwindcss/vite": "^4.3.5",
+    "node-html-parser": "^9.0.17",
+    "playwright-core": "^1.65.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.3.5",
+    "tldraw": "^5.7.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "*",
+    "concurrently": "^10.1.0",
+    "typescript": "*",
+    "vite": "*",
+    "vite-plugin-singlefile": "*"
+  }
+}

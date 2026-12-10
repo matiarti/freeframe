@@ -1,0 +1,12 @@
+@import 'tailwindcss';
+@import '@fluxui-dev/react/flux.css';
+@custom-variant dark (&:where(.dark, .dark *));
+
+html, body, #root { height: 100%; margin: 0; }
+
+/* tldraw's built-in menu, toolbar and zoom controls: same frosted material as the panels */
+.tlui-menu-zone, .tlui-toolbar__inner, .tlui-zoom-menu, .tlui-help-menu, .tlui-minimap {
+  background: color-mix(in srgb, var(--tl-color-panel, #fff) 62%, transparent) !important;
+  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+}
