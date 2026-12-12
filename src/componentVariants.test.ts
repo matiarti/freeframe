@@ -2,6 +2,7 @@ import assert from 'node:assert'
 import {
   applyComponentControls,
   BUTTON_CONTROLS,
+  showFaIconConfig,
   EMAIL_BANNER_CONTROLS,
   emailBannerComponentKit,
   buttonComponentKit,
@@ -108,5 +109,12 @@ applyComponentControls(bannerSlot, bannerKit.controls, {
 })
 assert.equal((bannerSlot.querySelector('[data-pf-part="title"]') as HTMLElement).style.display, 'none')
 assert.equal(bannerSlot.querySelector('[data-pf-field="f0"]')?.textContent, 'Accent body only')
+
+const legacyButtonControls = {
+  ...BUTTON_CONTROLS,
+  props: BUTTON_CONTROLS.props.filter((p) => p.key !== 'iconStyle'),
+}
+assert.equal(showFaIconConfig(legacyButtonControls, { icon: false }), false)
+assert.equal(showFaIconConfig(legacyButtonControls, { icon: true }), true)
 
 console.log('componentVariants tests passed')

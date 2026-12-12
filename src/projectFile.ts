@@ -134,5 +134,5 @@ export function downloadProjectFile(editor: Editor, name: string) {
   const canvas = getSnapshot(editor.store)
   const meta = snapshotProjectMeta()
   const zip = buildProjectFileBytes(name, canvas, meta)
-  downloadBlobFile(fpFilename(name), new Blob([zip], { type: 'application/zip' }))
+  downloadBlobFile(fpFilename(name), new Blob([zip as BlobPart], { type: 'application/zip' }))
 }

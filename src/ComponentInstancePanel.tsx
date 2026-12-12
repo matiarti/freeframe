@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useEditor, useValue, TLShapeId } from 'tldraw'
 import type { HtmlFrameShape } from './HtmlFrameShape'
 import { Badge, Button, Input } from '@fluxui-dev/react'
@@ -79,6 +79,10 @@ export function ComponentInstancePanel() {
   const instanceProps = master.controls
     ? instancePropValuesFromSource(frameHtml, slotIndex, master.controls)
     : {}
+  const [propValues, setPropValues] = useState(instanceProps)
+  useEffect(() => {
+    setPropValues(instanceProps)
+  }, [instanceKey, st.ver])
   const variants = variantControls(master.controls)
   const textProps = textFieldProps(master.controls)
   const textPropFields = new Set(textProps.map((p) => p.field!))
@@ -92,7 +96,7 @@ export function ComponentInstancePanel() {
 
   const setTextProp = (key: string, value: string) => patchProps({ [key]: value })
 
-  const faIconConfig = showFaIconConfig(master.controls, instanceProps)
+  const faIconConfig = showFaIconConfig(master.controls, propValues)
 
   const hasContent = textProps.length > 0 || extraFields.length > 0
 
@@ -109,18 +113,27 @@ export function ComponentInstancePanel() {
           <ComponentPropsInspector
             dense
             controls={variants}
-            values={instanceProps}
+            values={propValues}
             onChange={(vals) => {
+              setPropValues(vals)
               if (master.controls) patchProps(vals)
             }}
           />
           {faIconConfig && (
             <FaIconConfigField
               className="mt-1 border-t border-zinc-800/60 pt-1"
-              style={String(instanceProps.iconStyle ?? DEFAULT_FA_ICON_STYLE)}
-              name={String(instanceProps.iconName ?? 'envelope')}
-              onStyleChange={(iconStyle) => patchProps({ iconStyle })}
-              onNameChange={(iconName) => patchProps({ iconName })}
+              style={String(propValues.iconStyle ?? DEFAULT_FA_ICON_STYLE)}
+              name={String(propValues.iconName ?? 'arrow-right')}
+              onStyleChange={(iconStyle) => {
+                const next = { ...propValues, iconStyle }
+                setPropValues(next)
+                patchProps(next)
+              }}
+              onNameChange={(iconName) => {
+                const next = { ...propValues, iconName }
+                setPropValues(next)
+                patchProps(next)
+              }}
             />
           )}
         </LibSection>

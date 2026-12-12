@@ -175,7 +175,7 @@ export function usesButtonIconToggle(controls: ComponentControls | undefined) {
 }
 
 export function usesFaIconProps(controls: ComponentControls | undefined) {
-  return !!controls?.props.some((p) => p.key === 'iconStyle')
+  return !!controls?.props.some((p) => p.key === 'iconStyle' || p.key === 'iconName')
 }
 
 export function showFaIconConfig(controls: ComponentControls | undefined, values: Record<string, string | boolean>) {

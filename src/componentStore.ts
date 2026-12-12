@@ -5,6 +5,7 @@ import type { ComponentLayout } from './componentLayout'
 import type { ComponentControls } from './componentVariants'
 import {
   applyComponentControls,
+  BUTTON_CONTROLS,
   buttonComponentKit,
   featuredIconComponentKit,
   normalizeComponentParts,
@@ -42,6 +43,13 @@ function repairComponentDef(c: ComponentDef): ComponentDef {
   const probe = new DOMParser().parseFromString('<!doctype html><body>' + out.html + '</body>', 'text/html')
   if (!probe.body.querySelector('[data-pf-field]') && inferComponentKitKind(out.html, out.name)) {
     out = { ...out, html: stampFields(out.html) }
+  }
+  if (out.controls?.props.some((p) => p.key === 'icon' && p.type === 'boolean')) {
+    const have = new Set(out.controls.props.map((p) => p.key))
+    const missing = BUTTON_CONTROLS.props.filter((p) => (p.key === 'iconName' || p.key === 'iconStyle') && !have.has(p.key))
+    if (missing.length) {
+      out = { ...out, controls: { ...out.controls, props: [...out.controls.props, ...missing] } }
+    }
   }
   return out
 }
