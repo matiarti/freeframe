@@ -1,1 +1,1 @@
-export const APP_NAME = 'FreeFrame'
+export const APP_NAME = 'funnypapers'

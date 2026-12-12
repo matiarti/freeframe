@@ -74,6 +74,15 @@ process.env.REQUIRE_USER_KEY = '1'
 r1 = await run(bob, pb); assert.equal(r1.ev[0].type, 'error', 'bring-your-own-key enforced'); assert.deepEqual(r1.keys, [])
 st = await (await call('GET', '/api/settings/key', { cookie: bob })).json(); assert.equal(st.serverKey, false); assert.equal(st.requireOwn, true)
 delete process.env.ANTHROPIC_API_KEY; delete process.env.REQUIRE_USER_KEY
+process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-SERVERSERVERSERVERSERVER'
+process.env.VERCEL = '1'
+st = await (await call('GET', '/api/settings/key', { cookie: bob })).json()
+assert.equal(st.serverKey, false, 'Vercel production never exposes a shared key')
+assert.equal(st.requireOwn, true)
+r1 = await run(bob, pb)
+assert.equal(r1.ev[0].type, 'error', 'Vercel requires user key for chat')
+delete process.env.ANTHROPIC_API_KEY
+delete process.env.VERCEL
 
 // ---- the vault binds a blob to its owner and to the secret
 const v = createVault({ secret: 'one' })

@@ -282,7 +282,7 @@ export function buildSystem(mode, tokensCss, logo) {
 - every font-family is var(--font-heading) or var(--font-body)
 - border radius uses var(--radius) (or calc of it); spacing uses multiples of var(--space); text scales from var(--font-size) in em
 - no scripts, no external resources; inline SVG or CSS for graphics.`
-  return `You are a design collaborator in FreeFrame. The user experiments with UI ideas on an infinite canvas; frames are HTML rendered in sandboxed iframes. You talk with them and act on the canvas with tools.
+  return `You are a design collaborator in funnypapers. The user experiments with UI ideas on an infinite canvas; frames are HTML rendered in sandboxed iframes. You talk with them and act on the canvas with tools.
 
 ${rules}
 

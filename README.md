@@ -1,10 +1,10 @@
-# FreeFrame
+# funnypapers
 
-**An open-source canvas for exploring product UI.** Lay out HTML screens on an infinite board, steer them with a shared design foundation, and iterate in chat—without leaving the spatial context designers think in.
+**A canvas for exploring product UI.** Lay out HTML screens on an infinite board, steer them with a shared design foundation, and iterate in chat—without leaving the spatial context designers think in.
 
-FreeFrame is built for early product design: comparing variants side by side, remixing real pages, and trying “what if we made this denser / darker / mobile-first?” on live markup instead of static mocks.
+funnypapers is built for early product design: comparing variants side by side, remixing real pages, and trying “what if we made this denser / darker / mobile-first?” on live markup instead of static mocks.
 
-## Why FreeFrame
+## Why funnypapers
 
 - **Spatial exploration** — Screens live on a [tldraw](https://tldraw.dev) canvas. Pan, zoom, and place desktops, tablets, and components next to each other like a whiteboard.
 - **Foundation, not one-offs** — Colors, type, radius, and logo live in a **Foundation** panel. Every generated frame picks up those tokens so explorations stay on-brand until you choose to drift.
@@ -24,9 +24,9 @@ FreeFrame is built for early product design: comparing variants side by side, re
 
 ## Requirements
 
-- **Node.js** 20+ (ES modules)
+- **Node.js** 22.13+ (ES modules, `node:sqlite`)
 - **Google Chrome** (for live browser capture; path configurable)
-- **Anthropic API key** for chat (optional: run with a mock model for UI development)
+- **Anthropic API key** for chat locally (optional: `MOCK=1` for UI development). On Vercel, each user adds their own key in the app.
 
 ## Quick start
 
@@ -35,7 +35,7 @@ git clone https://github.com/matiarti/freeframe.git
 cd freeframe
 npm install
 cp .env.example .env
-# Add your ANTHROPIC_API_KEY to .env
+# Optional locally: ANTHROPIC_API_KEY in .env for shared dev chat
 npm run dev
 ```
 
@@ -63,7 +63,8 @@ Copy `.env.example` to `.env`:
 
 | Variable | Description |
 |----------|-------------|
-| `ANTHROPIC_API_KEY` | Required for real chat (not needed with `MOCK=1`) |
+| `ANTHROPIC_API_KEY` | Optional **local** shared key for chat (ignored on Vercel). Not needed with `MOCK=1`. |
+| `REQUIRE_USER_KEY` | Set to `1` locally to mimic production (every user must add their own key). |
 | `CHROME_PATH` | Optional path to Chrome binary |
 | `HEADED=1` | Show the real Chrome window (helpful for manual login flows) |
 | `PORT` | API port (default `8787`) |
@@ -94,16 +95,16 @@ The Vite build is static; **auth, projects, chat, and settings need the Node API
 1. Import the repo in Vercel (framework: Vite, or use the included `vercel.json`).
 2. Set environment variables (Project → Settings → Environment Variables), at minimum:
    - `PUBLIC_URL` = `https://your-deployment.vercel.app` (must match the site you open; used for OAuth callbacks).
-   - `ANTHROPIC_API_KEY` and/or expect users to add their own keys in the app.
+   - **Do not set `ANTHROPIC_API_KEY` on Vercel** — production always requires each user to add their own key (Account menu → API key).
    - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` and/or `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`, with provider callback URLs like `https://your-deployment.vercel.app/api/auth/callback/google`.
-   - `SECRETS_KEY` = a long random string (encrypts stored API keys; must stay stable across deploys).
+   - `SECRETS_KEY` = a long random string (encrypts stored user API keys; must stay stable across deploys).
 3. Redeploy after changing env vars.
 
 **Limitations on Vercel:** the SQLite database lives under `/tmp` (not durable across all instances). Live **browser** capture needs Chrome and WebSockets on a long-running machine—use `npm run dev` locally or a VM for that workflow.
 
 ## Security
 
-Locally, the API **only binds to localhost** and rejects cross-origin browser requests. When deployed with `PUBLIC_URL` / `VERCEL_URL`, it accepts that host only. It can drive Chrome that may be logged into your accounts and consume your Anthropic budget—run it only on machines you trust, and do not expose the port to your network.
+Locally, the API **only binds to localhost** and rejects cross-origin browser requests. When deployed with `PUBLIC_URL` / `VERCEL_URL`, it accepts that host only. It can drive Chrome that may be logged into your accounts and consume API budget—run it only on machines you trust, and do not expose the port to your network.
 
 ## Contributing
 
@@ -114,7 +115,3 @@ Ideas that fit the project: better capture fidelity, export flows, collaboration
 ## Acknowledgments
 
 Built with [tldraw](https://tldraw.dev), [Vite](https://vitejs.dev), [Playwright](https://playwright.dev), and the [Anthropic API](https://docs.anthropic.com). UI chrome uses [Flux](https://fluxui.dev).
-
----
-
-FreeFrame is independent open-source software, not affiliated with any commercial “frame” products. Name and scope: **free** exploration of **frames** on a canvas.

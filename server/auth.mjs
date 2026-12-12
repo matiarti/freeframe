@@ -44,7 +44,7 @@ const PROVIDERS = {
     scope: 'read:user user:email',
     extra: {},
     async profile(accessToken) {
-      const headers = { authorization: `Bearer ${accessToken}`, accept: 'application/vnd.github+json', 'user-agent': 'freeframe' }
+      const headers = { authorization: `Bearer ${accessToken}`, accept: 'application/vnd.github+json', 'user-agent': 'funnypapers' }
       const u = await getJson('https://api.github.com/user', { headers })
       let email = null
       try {

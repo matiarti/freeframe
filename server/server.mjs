@@ -103,7 +103,12 @@ async function verifyWithAnthropic(key) {
   return r.status === 401 || r.status === 403 ? { ok: false } : { ok: r.ok || r.status === 429 }
 }
 
-export function startServer({ port = Number(process.env.PORT) || 8787, mock = process.env.MOCK === '1', dbPath = process.env.DATABASE_PATH || (process.env.VERCEL ? '/tmp/freeframe/app.db' : 'data/app.db'), publicUrl, anthropic = null, verifyKey = verifyWithAnthropic, secret, listen = true } = {}) {
+/** Production (Vercel) never uses a shared Anthropic key; users add their own in the app. */
+export function requireUserKey() {
+  return process.env.REQUIRE_USER_KEY === '1' || process.env.VERCEL === '1'
+}
+
+export function startServer({ port = Number(process.env.PORT) || 8787, mock = process.env.MOCK === '1', dbPath = process.env.DATABASE_PATH || (process.env.VERCEL ? '/tmp/funnypapers/app.db' : 'data/app.db'), publicUrl, anthropic = null, verifyKey = verifyWithAnthropic, secret, listen = true } = {}) {
   const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) }
   const db = openDb(dbPath)
   const vault = createVault({ dbPath, secret })
@@ -116,8 +121,8 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
   }
   const auth = createAuth({ db, mock, getPublicUrl, getMockBase })
   const mockIdp = mock ? createMockIdp({ getPublicUrl }) : null
-  const requireOwn = () => process.env.REQUIRE_USER_KEY === '1'
-  /** The key this user's chats run on: their own first; the server's .env key only when allowed. */
+  const requireOwn = requireUserKey
+  /** The key this user's chats run on: their own first; the server's .env key only when allowed (local dev). */
   const keyFor = (userId) => {
     const k = db.getUserKey(userId)
     const own = k ? vault.decrypt(k.enc, userId) : null
