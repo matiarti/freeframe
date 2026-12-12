@@ -83,3 +83,37 @@ export function seedFoundationFromProject(meta: { foundation?: unknown; brand?: 
   }
   scheduleUserFoundationSave()
 }
+
+/** After .fp import: apply bundled Foundation + logo to this account (prod stores them per user, not per project). */
+export async function applyImportedUserFoundation(meta: {
+  foundation?: unknown
+  brand?: unknown
+} | null | undefined) {
+  if (!meta || typeof meta !== 'object') return
+  hydrating = true
+  try {
+    if (meta.foundation != null) {
+      try {
+        tokenStore.replace(meta.foundation as Parameters<typeof tokenStore.replace>[0])
+      } catch {
+        tokenStore.replace(defaultTokens)
+      }
+    }
+    if ('brand' in meta) {
+      try {
+        brandStore.hydrate((meta.brand as Parameters<typeof brandStore.hydrate>[0]) ?? null)
+      } catch {
+        brandStore.hydrate(null)
+      }
+    }
+    bootstrapped = true
+    bootstrapFailed = false
+    hasStored = true
+  } finally {
+    hydrating = false
+  }
+  await api('/api/settings/foundation', {
+    method: 'PUT',
+    body: { foundation: tokenStore.snapshot(), brand: brandStore.snapshot() },
+  })
+}

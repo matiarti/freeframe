@@ -30,7 +30,14 @@ import type { User } from './Auth'
 import * as logos from './logos'
 import { tokenStore } from './tokens'
 import { assetStore } from './assets'
-import { flushUserFoundation, loadUserFoundation, resetUserFoundationSession, scheduleUserFoundationSave, userFoundationReady } from './userFoundation'
+import {
+  applyImportedUserFoundation,
+  flushUserFoundation,
+  loadUserFoundation,
+  resetUserFoundationSession,
+  scheduleUserFoundationSave,
+  userFoundationReady,
+} from './userFoundation'
 import { brandStore } from './logos'
 
 const shapeUtils = [HtmlFrameShapeUtil, BrowserShapeUtil, SectionShapeUtil]
@@ -133,12 +140,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     const buf = new Uint8Array(await file.arrayBuffer())
     if (isWorkspaceArchive(buf)) {
       const ws = parseWorkspaceFileBytes(buf)
-      if (ws.foundation.foundation) tokenStore.replace(ws.foundation.foundation as Parameters<typeof tokenStore.replace>[0])
-      if (ws.foundation.brand) brandStore.hydrate(ws.foundation.brand as Parameters<typeof brandStore.hydrate>[0])
-      await api('/api/settings/foundation', {
-        method: 'PUT',
-        body: { foundation: tokenStore.snapshot(), brand: brandStore.snapshot() },
-      }).catch(() => {})
+      await applyImportedUserFoundation(ws.foundation)
       const createdIds: string[] = []
       for (const proj of ws.projects) {
         const name = (proj.name || 'Imported').trim().slice(0, 80) || 'Imported'
@@ -162,6 +164,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
       return
     }
     const bundle = await parseProjectFile(file)
+    await applyImportedUserFoundation(bundle.meta)
     const name = (bundle.manifest.name || 'Imported').trim().slice(0, 80) || 'Imported'
     const created = await api<ProjectInfo>('/api/projects', { method: 'POST', body: { name } })
     await api(`/api/projects/${created.id}`, {
