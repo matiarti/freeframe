@@ -12,6 +12,7 @@ import { applyOp, browserShapes, collectFrames, collectSections, focusShapes, ht
 import { componentStore } from './componentStore'
 import { CANVAS_BOTTOM, CHAT_W, EDGE_INSET } from './layout'
 import { ShellCard } from './shellCard'
+import { useStopWheelPropagation } from './domEvents'
 
 type Msg =
   | { id: number; role: 'user' | 'assistant'; text: string }
@@ -21,12 +22,35 @@ type Msg =
 
 type Usage = { units: number; input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
 const BUDGETS = [50_000, 150_000, 300_000, 1_000_000]
+const CHAT_IDLE_MS = 90_000
+const CHAT_MAX_MS = 600_000
 const k = (n: number) => (n >= 1000 ? (n / 1000).toFixed(n >= 10_000 ? 0 : 1) + 'k' : String(n))
+
+function parseStreamLine(line: string) {
+  try {
+    return JSON.parse(line) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
 
 function resizeComposer(el: HTMLTextAreaElement | null) {
   if (!el) return
   el.style.height = '0'
   el.style.height = `${Math.min(120, el.scrollHeight)}px`
+}
+
+function ChatBusyRow({ status, onCancel }: { status: string; onCancel: () => void }) {
+  return (
+    <div className="flex items-center gap-2 px-1">
+      <Text size="sm" variant="subtle" className="animate-pulse flex-1 text-zinc-500">
+        {status || 'Working…'}
+      </Text>
+      <Button size="xs" variant="ghost" className="shrink-0 text-zinc-500" onClick={onCancel}>
+        Cancel
+      </Button>
+    </div>
+  )
 }
 
 function UserBubble({ text }: { text: string }) {
@@ -65,6 +89,12 @@ export function ChatPanel({ projectId, embedded, bare }: { projectId: string; em
   const scroller = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const chatRoot = useRef<HTMLDivElement>(null)
+  const chatAbort = useRef<AbortController | null>(null)
+  const streamActivity = useRef(Date.now())
+
+  useStopWheelPropagation(chatRoot)
+
+  useEffect(() => () => chatAbort.current?.abort(), [])
 
   useEffect(() => {
     const root = chatRoot.current
@@ -123,67 +153,115 @@ export function ChatPanel({ projectId, embedded, bare }: { projectId: string; em
 
   const add = (m: Omit<Msg, 'id'>) => setMessages((prev) => [...prev, { ...m, id: ++idRef.current } as Msg])
 
+  function stopChat(reason?: string) {
+    chatAbort.current?.abort()
+    if (reason) add({ role: 'error', text: reason })
+  }
+
   async function send() {
     const msg = text.trim()
     if (!msg || busy) return
+    chatAbort.current?.abort()
+    const ac = new AbortController()
+    chatAbort.current = ac
     setText('')
     if (!transcriptOpen) setTranscriptOpen(true)
     add({ role: 'user', text: msg })
     setBusy(true)
     setStatus('Sending…')
+    streamActivity.current = Date.now()
     const cursor = placementFor(editor)
+    const idleWatch = window.setInterval(() => {
+      if (Date.now() - streamActivity.current > CHAT_IDLE_MS) stopChat('No response from the server for a while. Try again — say "continue" if the canvas already updated.')
+    }, 5000)
+    const maxTimer = window.setTimeout(() => stopChat('This reply is taking too long. Try again with a shorter ask, or switch to Haiku in chat settings.'), CHAT_MAX_MS)
+    const body = {
+      chatId: chatId.current,
+      text: msg,
+      frames: collectFrames(editor),
+      sections: collectSections(editor),
+      browsers: browserShapes(editor).map((b) => ({ key: b.props.fid, url: '' })),
+      selected: selected.map((s) => s.fid),
+      focus: getFocus(editor),
+      mode: emailMode ? 'email' : foundation ? 'foundation' : 'drift',
+      model,
+      budget,
+      logo: logoMeta(),
+      tokensCss: tokensToCss(tokenStore.get()),
+      foundation: tokenStore.snapshot(),
+      components: componentStore.snapshot(),
+    }
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
+        signal: ac.signal,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          chatId: chatId.current, text: msg,
-          frames: collectFrames(editor),
-          sections: collectSections(editor),
-          browsers: browserShapes(editor).map((b) => ({ key: b.props.fid, url: '' })),
-          selected: selected.map((s) => s.fid),
-          focus: getFocus(editor),
-          mode: emailMode ? 'email' : foundation ? 'foundation' : 'drift',
-          model, budget, logo: logoMeta(),
-          tokensCss: tokensToCss(tokenStore.get()),
-          foundation: tokenStore.snapshot(),
-          components: componentStore.snapshot(),
-        }),
+        body: JSON.stringify(body),
       })
+      if (res.status === 409) {
+        const j = await res.json().catch(() => null)
+        throw new Error(j?.error || 'A reply is already in progress. Wait a moment, or cancel the stuck reply.')
+      }
       if (!res.ok || !res.body) throw new Error(`Server returned ${res.status}`)
       const reader = res.body.getReader()
       const dec = new TextDecoder()
       let buf = ''
+      let turnDone = false
+      const onEvent = (ev: any) => {
+        streamActivity.current = Date.now()
+        if (ev.type === 'ping') return
+        if (ev.type === 'done') {
+          turnDone = true
+          setStatus('')
+          return
+        }
+        if (ev.type === 'status') setStatus(ev.text)
+        else if (ev.type === 'text') add({ role: 'assistant', text: ev.text })
+        else if (ev.type === 'op') add({ role: 'event', text: applyOp(editor, ev.op as Op, cursor) })
+        else if (ev.type === 'error') add({ role: 'error', text: ev.message })
+        else if (ev.type === 'usage') {
+          setSpent(ev.total.units)
+          const t = ev.turn as Usage
+          add({
+            role: 'usage',
+            text: `this turn: ${k(t.units)} units · in ${k(t.input_tokens)} · cached ${k(t.cache_read_input_tokens)} · out ${k(t.output_tokens)}${ev.rejected ? ` · validator rejected ${ev.rejected}` : ''}`,
+          })
+        }
+      }
       for (;;) {
         const { value, done } = await reader.read()
         if (done) break
+        streamActivity.current = Date.now()
         buf += dec.decode(value, { stream: true })
         let nl
         while ((nl = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, nl).trim()
           buf = buf.slice(nl + 1)
-          if (line) handle(JSON.parse(line), cursor)
+          if (!line) continue
+          const ev = parseStreamLine(line)
+          if (ev) onEvent(ev)
         }
       }
+      const tail = buf.trim()
+      if (tail) {
+        const ev = parseStreamLine(tail)
+        if (ev) onEvent(ev)
+      }
+      if (!turnDone) throw new Error('The connection closed before the reply finished. Try again, or say "continue" if the canvas already updated.')
     } catch (e: any) {
+      if (e?.name === 'AbortError') return
       add({ role: 'error', text: e.message || String(e) })
     } finally {
+      window.clearInterval(idleWatch)
+      window.clearTimeout(maxTimer)
+      if (chatAbort.current === ac) chatAbort.current = null
       setBusy(false)
       setStatus('')
       const ids = cursor.created.length ? cursor.created : cursor.touched
-      if (ids.length) { editor.select(...ids); focusShapes(editor, ids) }
-    }
-  }
-
-  function handle(ev: any, cursor: ReturnType<typeof placementFor>) {
-    if (ev.type === 'status') setStatus(ev.text)
-    else if (ev.type === 'text') add({ role: 'assistant', text: ev.text })
-    else if (ev.type === 'op') add({ role: 'event', text: applyOp(editor, ev.op as Op, cursor) })
-    else if (ev.type === 'error') add({ role: 'error', text: ev.message })
-    else if (ev.type === 'usage') {
-      setSpent(ev.total.units)
-      const t = ev.turn as Usage
-      add({ role: 'usage', text: `this turn: ${k(t.units)} units · in ${k(t.input_tokens)} · cached ${k(t.cache_read_input_tokens)} · out ${k(t.output_tokens)}${ev.rejected ? ` · validator rejected ${ev.rejected}` : ''}` })
+      if (ids.length) {
+        editor.select(...ids)
+        focusShapes(editor, ids)
+      }
     }
   }
 
@@ -282,8 +360,8 @@ export function ChatPanel({ projectId, embedded, bare }: { projectId: string; em
             }
             return <Callout key={m.id} variant="danger" text={m.text} className="pf-chat-message select-text" />
           })}
-          {busy && status && (
-            <Text size="sm" variant="subtle" className="animate-pulse px-1 text-zinc-500">{status}</Text>
+          {busy && (
+            <ChatBusyRow status={status} onCancel={() => stopChat('Cancelled.')} />
           )}
         </div>
       )}

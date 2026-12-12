@@ -349,9 +349,18 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
         if (!UUID.test(id) || !(await db.ownsProject(id, user.id))) return send(res, 404, { error: 'not found' })
         if (running.has(id)) return send(res, 409, { error: 'A reply is already in progress for this project.' })
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' })
-        const emit = (e) => res.write(JSON.stringify(e) + '\n')
+        const abort = new AbortController()
+        req.on('close', () => abort.abort())
+        const emit = (e) => {
+          if (res.writableEnded) return
+          res.write(JSON.stringify(e) + '\n')
+        }
         const apiKey = fakeModel ? null : await keyFor(user.id)
-        if (!fakeModel && !apiKey) { emit({ type: 'error', message: 'Add your Anthropic API key first: Account menu → API key. Your chats then run on your own account.' }); return res.end() }
+        if (!fakeModel && !apiKey) {
+          emit({ type: 'error', message: 'Add your Anthropic API key first: Account menu → API key. Your chats then run on your own account.' })
+          emit({ type: 'done' })
+          return res.end()
+        }
         running.add(id)
         try {
           if (!chats.has(id)) {
@@ -364,7 +373,8 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
           await runTurn({
             ...body,
             emit,
-            callModel: fakeModel ? mockModel : (b) => (anthropic || callAnthropic)(b, apiKey),
+            abortSignal: abort.signal,
+            callModel: fakeModel ? (b) => mockModel(b) : (b, opts) => (anthropic || callAnthropic)(b, apiKey, opts),
             captureBrowser: async (key, mode) => {
               const s = sessions.get(skey(user.id, id, key))
               if (!s) throw new Error(`No browser ${key} is open.`)

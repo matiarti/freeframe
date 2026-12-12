@@ -111,9 +111,18 @@ export function fontAwesomeUsesPro(): boolean {
   }
 }
 
+/** Kit code from fontawesome.com/kits (e.g. `a1b2c3d4e5`) — not a license UUID or API token. */
+export function normalizeFontAwesomeKitId(raw: string): string {
+  const id = raw.trim()
+  if (!id) return ''
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id)) return ''
+  if (!/^[a-z0-9]{6,24}$/i.test(id)) return ''
+  return id
+}
+
 function fontAwesomeKitId(): string {
   try {
-    return (import.meta.env.VITE_FA_KIT || '').trim()
+    return normalizeFontAwesomeKitId(import.meta.env.VITE_FA_KIT || '')
   } catch {
     return ''
   }
@@ -127,33 +136,55 @@ function fontAwesomeSelfHosted(): boolean {
   }
 }
 
-/** Captured HTML from local dev may reference /fontawesome; those files are not on Vercel. */
-export function rewriteDeployFontAwesomeInHtml(html: string): string {
-  if (typeof import.meta !== 'undefined' && import.meta.env?.PROD && html.includes('/fontawesome/')) {
-    let out = html.replace(/<link[^>]+href=["']\/fontawesome\/[^"']+["'][^>]*>/gi, '')
-    const headTag = fontAwesomeHeadTags()
-    if (/<head[\s>]/i.test(out)) {
-      if (!out.includes(FONT_AWESOME_CDN) && !out.includes('kit.fontawesome.com')) {
-        out = out.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${headTag}`)
-      }
-    } else if (!out.includes(FONT_AWESOME_CDN)) {
-      out = `${headTag}${out}`
-    }
-    return out
-  }
-  return html
+const FA_LINKED_IN_HTML =
+  /kit\.fontawesome\.com|cdnjs\.cloudflare\.com\/ajax\/libs\/font-awesome|<link[^>]+href=["']\/fontawesome\//i
+
+/** Imported / captured HTML that expects Font Awesome (classes or common email `.ico` hooks). */
+export function htmlUsesFontAwesome(html: string): boolean {
+  return (
+    /\bfa-(solid|regular|light|thin|duotone|brands|sharp)\b|\bfa[srldb]?\s+fa-/i.test(html) ||
+    /font\s*awesome/i.test(html) ||
+    /\bclass=["'][^"']*\bico\b/i.test(html)
+  )
 }
 
-export function fontAwesomeHeadTags(): string {
-  const kit = fontAwesomeKitId()
-  if (kit) {
-    return `<script src="https://kit.fontawesome.com/${encodeURIComponent(kit)}.js" crossorigin="anonymous"></script>`
+function injectFontAwesomeHead(html: string, headTag: string): string {
+  if (/<head[\s>]/i.test(html)) {
+    return html.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${headTag}`)
   }
-  // Self-hosted Pro CSS only in local dev; production deploys use CDN unless a kit is configured.
+  return `<!doctype html><html><head><meta charset="utf-8">${headTag}</head><body>${html}</body></html>`
+}
+
+/** Strip dead self-host links on deploy; inject kit/CDN when markup still needs FA. */
+export function prepareFrameFontAwesome(html: string, opts?: { allowScripts?: boolean }): string {
+  const allowScripts = opts?.allowScripts ?? true
+  let out = html
+  if (typeof import.meta !== 'undefined' && import.meta.env?.PROD && out.includes('/fontawesome/')) {
+    out = out.replace(/<link[^>]+href=["']\/fontawesome\/[^"']+["'][^>]*>/gi, '')
+  }
+  if (!htmlUsesFontAwesome(out) || FA_LINKED_IN_HTML.test(out)) return out
+  return injectFontAwesomeHead(out, fontAwesomeHeadTags({ allowScripts }))
+}
+
+/** @deprecated Use prepareFrameFontAwesome */
+export function rewriteDeployFontAwesomeInHtml(html: string): string {
+  return prepareFrameFontAwesome(html)
+}
+
+export function fontAwesomeHeadTags(opts?: { allowScripts?: boolean }): string {
+  const allowScripts = opts?.allowScripts ?? true
+  // Local dev: self-hosted Pro wins over kit (kit env is mainly for production builds).
   if (fontAwesomeSelfHosted() && import.meta.env.DEV) {
     return FA_PRO_CSS.map(
       (href) => `<link rel="stylesheet" href="${href}" crossorigin="anonymous">`,
     ).join('')
+  }
+  const kit = fontAwesomeKitId()
+  if (kit && allowScripts) {
+    return `<script src="https://kit.fontawesome.com/${encodeURIComponent(kit)}.js" crossorigin="anonymous"></script>`
+  }
+  if (kit && !allowScripts) {
+    return `<link rel="stylesheet" href="${FONT_AWESOME_CDN}" crossorigin="anonymous" referrerpolicy="no-referrer">`
   }
   return `<link rel="stylesheet" href="${FONT_AWESOME_CDN}" crossorigin="anonymous" referrerpolicy="no-referrer">`
 }

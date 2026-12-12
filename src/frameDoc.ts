@@ -6,13 +6,16 @@ import { applyLogo, type Logo } from './logos.ts'
 import { ensureEmailDocument } from './emailDocument.ts'
 import { prepareEmailSendHtml } from './emailInlineExport.ts'
 import { logoUriForEmailSend, swapLogoPlaceholdersForRaster } from './logoRaster.ts'
+import { stripScriptsForSandbox } from './sandboxSrcDoc.ts'
 import { tokensToCss, type Tokens } from './tokens.ts'
+
+export { stripScriptsForSandbox }
 
 export type FrameExportProps = { html: string; raw: boolean; title: string; fid: string }
 
 /** Wrap a frame's HTML body with the foundation stylesheet. */
-export function buildSrcDoc(html: string, t: Tokens, logo: Logo | null = null): string {
-  return `<!doctype html><html><head><meta charset="utf-8">${fontAwesomeHeadTags()}<style>${tokensToCss(t)}</style></head><body>${applyAssets(applyLogo(html, logo, { appearance: t.appearance }))}</body></html>`
+export function buildSrcDoc(html: string, t: Tokens, logo: Logo | null = null, allowScripts = true): string {
+  return `<!doctype html><html><head><meta charset="utf-8">${fontAwesomeHeadTags({ allowScripts })}<style>${tokensToCss(t)}</style></head><body>${applyAssets(applyLogo(html, logo, { appearance: t.appearance }))}</body></html>`
 }
 
 type ParsedFrame = { doc: Document; full: boolean; hadBody: boolean }

@@ -142,7 +142,8 @@ let calls = 0
 const flaky = async () => { if (calls++ === 0) return { stop_reason: 'tool_use', usage: {}, content: [{ type: 'tool_use', id: 'z', name: 'list_frames', input: {} }] }; throw new Error('API down') }
 const evs = []
 await runTurn({ chatId: cid, text: 'x', frames: [], emit: (e) => evs.push(e), callModel: flaky, tokensCss: '' })
-assert.equal(last(evs).type, 'error')
+assert.equal(evs.find((e) => e.type === 'error')?.message, 'API down')
+assert.equal(last(evs).type, 'done')
 assert.equal(chats.get(cid).messages.length, 0, 'rolled back')
 
 // 10. budget gate

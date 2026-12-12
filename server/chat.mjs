@@ -18,6 +18,8 @@ const UNITS = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 }
 const MAX_ROUNDS = 6
 const MAX_FRAME_HTML = 60000
 const MAX_COMPONENT_HTML = 30000
+export const MODEL_TIMEOUT_MS = 180_000
+export const HEARTBEAT_MS = 12_000
 
 export const chats = new Map()
 export const resetChat = (id) => chats.delete(id)
@@ -361,6 +363,7 @@ Working rules (this is a token-limited experiment, so be economical):
 - When the user asks to apply something onto a frame (template, remix, rebuild, "this frame", or a frame in selected), use replace_frame on that frame id — same position and id. Do not create_frame beside it or move_frame to stack duplicates.
 - Captured/imported frames cannot be patch_frame'd (read-only digest). To remix or retemplate them in place, read what you need, then replace_frame on that id.
 - Keep text replies to a few sentences. Do not paste HTML into the reply and do not describe the code you wrote.
+- Always end your turn with 1–2 sentences to the user summarizing what you did or what is blocked. Never finish with only tool calls and no reply text.
 - If asked for several options, create several frames, each clearly different in structure, not just color.
 - The default frame size is 520×380 (380px is the minimum height). Frames auto-grow taller when content needs it; you do not need to guess height for long pages—omit height or pass at least 380.
 
@@ -534,12 +537,33 @@ export function pruneHistory(messages) {
   }
 }
 
-export async function runTurn({ chatId, text, frames = [], sections = [], components = [], foundation = null, browsers = [], selected = [], focus = null, mode = 'foundation', model = 'balanced', tokensCss = '', logo = null, budget = 300000, emit, callModel, captureBrowser }) {
+/** Model call with keep-alive pings and a hard timeout so stalled API responses do not hang the UI forever. */
+export async function callModelResilient(callModel, body, emit, abortSignal) {
+  const heartbeat = setInterval(() => emit({ type: 'ping', t: Date.now() }), HEARTBEAT_MS)
+  const timeout = AbortSignal.timeout(MODEL_TIMEOUT_MS)
+  const linked = abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout
+  try {
+    return await callModel(body, { signal: linked })
+  } catch (e) {
+    const msg = String(e?.message || e)
+    if (abortSignal?.aborted) throw new Error('Chat cancelled.')
+    if (timeout.aborted || msg.includes('aborted')) {
+      throw new Error('Model request timed out. Try again, or switch to Haiku in chat settings.')
+    }
+    throw e
+  } finally {
+    clearInterval(heartbeat)
+  }
+}
+
+export async function runTurn({ chatId, text, frames = [], sections = [], components = [], foundation = null, browsers = [], selected = [], focus = null, mode = 'foundation', model = 'balanced', tokensCss = '', logo = null, budget = 300000, emit, callModel, captureBrowser, abortSignal }) {
   let chat = chats.get(chatId)
   if (!chat) chats.set(chatId, (chat = { messages: [], units: 0, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }))
   else repairHistory(chat.messages)
+
   if (chat.units >= budget) {
     emit({ type: 'error', message: `Budget reached (${chat.units.toLocaleString()} of ${budget.toLocaleString()} units). Raise the budget or reset the chat to continue.` })
+    emit({ type: 'done' })
     return
   }
 
@@ -569,6 +593,22 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
   const turnUsage = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
   const checkpoint = chat.messages.length
   let rejected = 0
+  let assistantText = false
+  let canvasOps = 0
+  const emitEv = (e) => {
+    if (e.type === 'text') assistantText = true
+    if (e.type === 'op') canvasOps++
+    emit(e)
+  }
+
+  const modelRound = async (body, status) => {
+    emitEv({ type: 'status', text: status })
+    const resp = await callModelResilient(callModel, body, emitEv, abortSignal)
+    for (const k of Object.keys(turnUsage)) turnUsage[k] += resp.usage?.[k] || 0
+    chat.messages.push({ role: 'assistant', content: resp.content })
+    for (const b of resp.content) if (b.type === 'text' && b.text.trim()) emitEv({ type: 'text', text: b.text })
+    return resp.content.filter((b) => b.type === 'tool_use')
+  }
 
   const exec = async (name, input) => {
     try {
@@ -598,7 +638,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
           clientSections.push({ title, members })
           out.push(`${key} "${title}" [${members.join(', ')}]`)
         }
-        emit({ type: 'op', op: { type: 'create_sections', sections: clientSections } })
+        emitEv({ type: 'op', op: { type: 'create_sections', sections: clientSections } })
         return { content: `Created ${out.length} section(s):\n${out.join('\n')}` }
       }
       if (name === 'delete_frames') {
@@ -615,7 +655,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
             sec.members = sec.members.filter((m) => m !== id)
           }
         }
-        emit({ type: 'op', op: { type: 'delete_frames', ids: gone } })
+        emitEv({ type: 'op', op: { type: 'delete_frames', ids: gone } })
         return { content: `Deleted ${gone.length} frame(s): ${gone.join(', ')}.` }
       }
       if (name === 'read_frame') {
@@ -640,7 +680,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         if (errors.length) return { content: `Rejected:\n- ${errors.join('\n- ')}`, is_error: true }
         foundationState = next
         const active = activeTokens(foundationState)
-        emit({ type: 'op', op: { type: 'update_foundation', patch: foundationPatchForClient(patch, active) } })
+        emitEv({ type: 'op', op: { type: 'update_foundation', patch: foundationPatchForClient(patch, active) } })
         return { content: `Foundation updated (${active.appearance} mode). Primary is now ${active.colorPrimary}; space ${active.space}px.` }
       }
       if (name === 'delete_component') {
@@ -649,7 +689,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         const c = compStore.get(id)
         if (!c) return { content: `No component ${id}.`, is_error: true }
         compStore.delete(id)
-        emit({ type: 'op', op: { type: 'delete_component', id } })
+        emitEv({ type: 'op', op: { type: 'delete_component', id } })
         const warn = componentUsedInFrames(id) ? ' Some frames still reference this id in data-pf-comp slots.' : ''
         return { content: `Deleted ${id} "${c.name}".${warn}` }
       }
@@ -661,7 +701,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         const c = compStore.get(id)
         if (!c) return { content: `No component ${id}.`, is_error: true }
         compStore.set(id, { ...c, name: title })
-        emit({ type: 'op', op: { type: 'rename_component', id, name: title } })
+        emitEv({ type: 'op', op: { type: 'rename_component', id, name: title } })
         return { content: `Renamed ${id} to "${title}".` }
       }
       if (name === 'list_components') {
@@ -724,7 +764,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         if (problems.length) { rejected++; return { content: `Rejected:\n- ${problems.join('\n- ')}`, is_error: true } }
         const row = { ...c, html, controls }
         compStore.set(c.id, row)
-        emit({ type: 'op', op: { type: 'update_component', id: c.id, html, controls } })
+        emitEv({ type: 'op', op: { type: 'update_component', id: c.id, html, controls } })
         return { content: `Attached ${preset} variant controls to ${c.id}. Set per-instance layout via data-pf-props on frame slots (variant default|accent, showIcon, showTitle, showLink).` }
       }
       if (name === 'create_component') {
@@ -768,7 +808,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         const id = allocC()
         const row = { id, name: title, html, ...(controls ? { controls } : {}) }
         compStore.set(id, row)
-        emit({ type: 'op', op: { type: 'create_component', id, name: title, html, controls } })
+        emitEv({ type: 'op', op: { type: 'create_component', id, name: title, html, controls } })
         return { content: `Created ${id} "${title}"${controls ? ' with variant controls (Appearance/State/Layout in Library)' : ''}. Place on a frame from Library or use <div data-pf-comp="${id}"></div>.` }
       }
       if (name === 'read_component') {
@@ -792,7 +832,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         const problems = validate(html, { strict })
         if (problems.length) { rejected++; return { content: `Patch rejected by the validator:\n- ${problems.join('\n- ')}\nNothing was changed.`, is_error: true } }
         compStore.set(c.id, { ...c, html })
-        emit({ type: 'op', op: { type: 'update_component', id: c.id, html } })
+        emitEv({ type: 'op', op: { type: 'update_component', id: c.id, html } })
         return { content: `Patched component ${c.id} (${input.edits.length} edit${input.edits.length === 1 ? '' : 's'}). All instances will re-render.` }
       }
       if (name === 'view_frame') {
@@ -811,7 +851,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         const key = alloc()
         const f = { key, title: String(input.title || 'Untitled').slice(0, 60), w: clamp(input.width, 200, 2400, 520), h: clamp(input.height, 380, 6000, 380), html, raw: false, digest: '' }
         store.set(key, f)
-        emit({ type: 'op', op: { type: 'create', key, title: f.title, html, w: f.w, h: f.h, raw: false } })
+        emitEv({ type: 'op', op: { type: 'create', key, title: f.title, html, w: f.w, h: f.h, raw: false } })
         return { content: `Created ${key} (${f.w}x${f.h}).` }
       }
       if (name === 'patch_frame') {
@@ -827,7 +867,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         const problems = validate(html, { strict })
         if (problems.length) { rejected++; return { content: `Patch rejected by the validator:\n- ${problems.join('\n- ')}\nNothing was changed.`, is_error: true } }
         f.html = html
-        emit({ type: 'op', op: { type: 'update', key: f.key, html } })
+        emitEv({ type: 'op', op: { type: 'update', key: f.key, html } })
         return { content: `Patched ${f.key} (${input.edits.length} edit${input.edits.length === 1 ? '' : 's'}).` }
       }
       if (name === 'replace_frame') {
@@ -847,7 +887,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         if (input.title) f.title = String(input.title).slice(0, 60)
         if (input.width) f.w = clamp(input.width, 200, 2400, f.w)
         if (input.height) f.h = clamp(input.height, 380, 6000, f.h)
-        emit({
+        emitEv({
           type: 'op',
           op: { type: 'replace', key: f.key, title: f.title, html, w: f.w, h: f.h },
         })
@@ -862,7 +902,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         if (!Number.isFinite(x) || !Number.isFinite(y)) return { content: 'x and y must be numbers.', is_error: true }
         f.x = x
         f.y = y
-        emit({ type: 'op', op: { type: 'move', key: f.key, x, y } })
+        emitEv({ type: 'op', op: { type: 'move', key: f.key, x, y } })
         return { content: `Moved ${f.key} to ${x},${y}.` }
       }
       if (name === 'layout_frames') {
@@ -884,7 +924,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
           clientMoves.push({ key: id, x, y })
           out.push(`${id}→${x},${y}`)
         }
-        emit({ type: 'op', op: { type: 'layout_frames', moves: clientMoves } })
+        emitEv({ type: 'op', op: { type: 'layout_frames', moves: clientMoves } })
         return { content: `Moved ${out.length} frame(s): ${out.join('; ')}.` }
       }
       if (name === 'capture_browser') {
@@ -893,7 +933,7 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
         const key = alloc()
         const f = { key, title: String(cap.title || cap.url).slice(0, 60), w: cap.w, h: cap.h, html: cap.html, digest: cap.digest, raw: true, shot: cap.shot || '' }
         store.set(key, f)
-        emit({ type: 'op', op: { type: 'create', key, title: f.title, html: f.html, digest: f.digest, w: f.w, h: f.h, raw: true, shot: f.shot, assets: cap.assets || [] } })
+        emitEv({ type: 'op', op: { type: 'create', key, title: f.title, html: f.html, digest: f.digest, w: f.w, h: f.h, raw: true, shot: f.shot, assets: cap.assets || [] } })
         return { content: `Captured ${cap.url} as ${key} (${f.w}x${f.h}).${cap.note ? ' ' + cap.note : ''}\nDigest:\n${clip(cap.digest, 6000)}` }
       }
       return { content: `Unknown tool ${name}`, is_error: true }
@@ -905,24 +945,41 @@ export async function runTurn({ chatId, text, frames = [], sections = [], compon
   try {
     pushUser(chat, [{ type: 'text', text: composeUser(text, frames, sections, browsers, selected, focus, compStore) }])
     for (let round = 0; round < MAX_ROUNDS; round++) {
-      emit({ type: 'status', text: round === 0 ? 'Thinking…' : 'Continuing…' })
-      const resp = await callModel({ model: modelId, max_tokens: model === 'fast' ? 6000 : 10000, system, tools: TOOLS, messages: withCache(chat.messages) })
-      for (const k of Object.keys(turnUsage)) turnUsage[k] += resp.usage?.[k] || 0
-      chat.messages.push({ role: 'assistant', content: resp.content })
-      for (const b of resp.content) if (b.type === 'text' && b.text.trim()) emit({ type: 'text', text: b.text })
-      const calls = resp.content.filter((b) => b.type === 'tool_use')
+      const calls = await modelRound(
+        { model: modelId, max_tokens: model === 'fast' ? 6000 : 10000, system, tools: TOOLS, messages: withCache(chat.messages) },
+        round === 0 ? 'Thinking…' : 'Continuing…',
+      )
       if (!calls.length) break
       const results = []
       for (const c of calls) {
-        emit({ type: 'status', text: toolStatus(c) })
+        emitEv({ type: 'status', text: toolStatus(c) })
         const r = await exec(c.name, c.input || {})
         results.push({ type: 'tool_result', tool_use_id: c.id, content: r.content, ...(r.is_error ? { is_error: true } : {}) })
       }
       pushUser(chat, results)
     }
+
+    const tail = chat.messages[chat.messages.length - 1]
+    const pendingWrap =
+      tail?.role === 'user' && Array.isArray(tail.content) && tail.content.some((b) => b.type === 'tool_result')
+    if (pendingWrap) {
+      await modelRound(
+        { model: modelId, max_tokens: 1200, system, messages: withCache(chat.messages) },
+        'Wrapping up…',
+      )
+    }
+
+    if (!assistantText) {
+      const note =
+        canvasOps > 0
+          ? `Finished ${canvasOps} canvas change${canvasOps === 1 ? '' : 's'}. Tell me what to adjust, or say "continue" if you expected more steps.`
+          : 'Done — let me know if you want anything changed.'
+      emitEv({ type: 'text', text: note })
+    }
   } catch (e) {
     chat.messages.length = checkpoint // roll back: never leave a tool_use without its result
-    emit({ type: 'error', message: String(e.message || e) })
+    emitEv({ type: 'error', message: String(e.message || e) })
+    emit({ type: 'done' })
     return
   }
 
@@ -962,11 +1019,12 @@ const toolStatus = (c) =>
   }[c.name] || 'Working…')
 
 /** Real Anthropic Messages API call. */
-export async function callAnthropic(body, apiKey = process.env.ANTHROPIC_API_KEY) {
+export async function callAnthropic(body, apiKey = process.env.ANTHROPIC_API_KEY, { signal } = {}) {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': apiKey || '', 'anthropic-version': '2023-06-01' },
     body: JSON.stringify(body),
+    signal,
   })
   const data = await res.json()
   if (res.status === 401) throw new Error('Anthropic rejected the API key. Check it under Account → API key.')

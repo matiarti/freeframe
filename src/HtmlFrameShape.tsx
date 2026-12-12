@@ -1,14 +1,15 @@
 import { useEffect, useRef } from 'react'
 import { BaseBoxShapeUtil, HTMLContainer, T, TLShape, RecordProps, useEditor } from 'tldraw'
 import { Skeleton, Text } from '@fluxui-dev/react'
-import { buildSrcDoc } from './frameDoc'
-import { rewriteDeployFontAwesomeInHtml } from './fontAwesome'
+import { buildSrcDoc, stripScriptsForSandbox } from './frameDoc'
+import { prepareFrameFontAwesome } from './fontAwesome'
 import { useTokens } from './tokens'
 import { useBrand } from './logos'
 import { useAssetVersion } from './assets'
 import { injectComponentSlots, setInstanceField, useComponents } from './components'
 import { annotate, commit, iframes, inspect, liveCompField, liveEl, ops, useInspect } from './inspect'
 import { FRAME_TITLE_H, MIN_FRAME_H, fitFrameHeightToContent } from './frameSizing'
+import { preventDefaultIfPossible } from './domEvents'
 
 declare module 'tldraw' {
   interface TLGlobalShapePropsMap {
@@ -67,7 +68,9 @@ function FrameView({ shape }: { shape: HtmlFrameShape }) {
     syncHeight()
   }, [html, compRev, raw, tokens.appearance, brand.logo, loading, shape.id, editor])
   const marked = annotate(html)
-  const srcDoc = raw ? rewriteDeployFontAwesomeInHtml(marked) : buildSrcDoc(marked, tokens, brand.logo)
+  const srcDoc = stripScriptsForSandbox(
+    raw ? prepareFrameFontAwesome(marked, { allowScripts: false }) : buildSrcDoc(marked, tokens, brand.logo, false),
+  )
   const iframeKey = `${shape.id}:${compRev}`
   return (
     <HTMLContainer
@@ -108,7 +111,7 @@ function FrameView({ shape }: { shape: HtmlFrameShape }) {
             ref={bindIframe}
             title={title}
             sandbox="allow-same-origin"
-            srcDoc={raw ? marked : srcDoc}
+            srcDoc={srcDoc}
             onLoad={(e) => {
               const el = e.target as HTMLIFrameElement
               iframes.set(shape.id, el)
@@ -154,7 +157,7 @@ function PickLayer({ shape, iframe }: { shape: HtmlFrameShape; iframe: React.Ref
       return { i: n ? Number(n.dataset.pf) : null, field: null as string | null }
     }
     const halt = (e: Event) => {
-      e.preventDefault()
+      preventDefaultIfPossible(e)
       e.stopPropagation()
     }
     const down = (e: PointerEvent) => {
@@ -209,7 +212,12 @@ function PickLayer({ shape, iframe }: { shape: HtmlFrameShape; iframe: React.Ref
   }
   const hoverTarget = st.hover != null && !(st.sel.length === 1 && st.sel[0] === st.hover && st.compField === st.hoverField) ? box(st.hover, st.hoverField) : null
   return (
-    <div ref={layer} data-testid="pick-layer" style={{ position: 'absolute', top: TITLE_H, left: 0, width: '100%', height: shape.props.h - TITLE_H, pointerEvents: 'all', cursor: 'default', touchAction: 'none' }}>
+    <div
+      ref={layer}
+      data-testid="pick-layer"
+      onWheel={(e) => e.stopPropagation()}
+      style={{ position: 'absolute', top: TITLE_H, left: 0, width: '100%', height: shape.props.h - TITLE_H, pointerEvents: 'all', cursor: 'default', touchAction: 'none' }}
+    >
       {hoverTarget && <div style={{ position: 'absolute', ...hoverTarget, outline: `1px dashed ${BLUE}`, background: 'rgba(59,130,246,.06)', pointerEvents: 'none' }} />}
       {st.sel.map((i) => {
         const b = box(i, st.sel.length === 1 ? st.compField : null)

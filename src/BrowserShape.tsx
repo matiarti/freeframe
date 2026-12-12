@@ -7,6 +7,7 @@ import { focusShapes, nextKey } from './canvas'
 import { harvestLogos } from './logos'
 import { assetStore } from './assets'
 import { tokenStore } from './tokens'
+import { preventDefaultIfPossible } from './domEvents'
 
 declare module 'tldraw' {
   interface TLGlobalShapePropsMap {
@@ -69,7 +70,11 @@ function BrowserView({ shape }: { shape: BrowserShape }) {
   useEffect(() => {
     const el = screenRef.current
     if (!el || !editing) return
-    const onWheel = (e: WheelEvent) => { e.preventDefault(); e.stopPropagation(); send(shape.id, { t: 'mouse', type: 'wheel', ...toRemote(e), dx: e.deltaX, dy: e.deltaY }) }
+    const onWheel = (e: WheelEvent) => {
+      preventDefaultIfPossible(e)
+      e.stopPropagation()
+      send(shape.id, { t: 'mouse', type: 'wheel', ...toRemote(e), dx: e.deltaX, dy: e.deltaY })
+    }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
   }, [editing, shape.id])

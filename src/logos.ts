@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { stripScriptsForSandbox } from './sandboxSrcDoc.ts'
 import { decodeSvgDataUri, sanitizeSvgMarkup } from './logoSvg.ts'
 export { decodeSvgDataUri, sanitizeSvgMarkup } from './logoSvg.ts'
 
@@ -27,7 +28,7 @@ async function openHidden(html: string) {
   // allow-same-origin only: scripts stay off, but we can read the document
   iframe.setAttribute('sandbox', 'allow-same-origin')
   iframe.style.cssText = 'position:fixed;left:-20000px;top:0;width:1280px;height:900px;border:0;opacity:0;pointer-events:none'
-  iframe.srcdoc = html
+  iframe.srcdoc = stripScriptsForSandbox(html)
   document.body.appendChild(iframe)
   await new Promise<void>((res) => { iframe.onload = () => res(); setTimeout(res, 4000) })
   const doc = iframe.contentDocument

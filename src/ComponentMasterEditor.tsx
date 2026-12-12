@@ -12,7 +12,7 @@ import { showFaIconConfig } from './componentVariants'
 import { inferComponentKitKind } from './componentKit'
 import { type ComponentLayout, mergeLayoutIntoMasterHtml } from './componentLayout'
 import { applyComponentControls, type ComponentControls } from './componentVariants'
-import { buildSrcDoc } from './frameDoc'
+import { buildSrcDoc, stripScriptsForSandbox } from './frameDoc'
 import { useTokens } from './tokens'
 import { injectComponentSlots } from './componentStore'
 
@@ -65,7 +65,7 @@ export function ComponentMasterEditor({
   const previewHtml = injectComponents ? templateHtmlForLiveFrame(draft) : draft
   const marked = annotate(previewHtml)
   const logoOpts = { logo: brand.logo, appearance: tokens.appearance }
-  const srcDoc = buildSrcDoc(marked, tokens, brand.logo)
+  const srcDoc = stripScriptsForSandbox(buildSrcDoc(marked, tokens, brand.logo, false))
 
   useEffect(() => { setSel([]); setHover(null) }, [compId])
 

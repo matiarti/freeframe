@@ -44,15 +44,21 @@ function SettingRow({
 }) {
   return (
     <div className="space-y-1">
-      <button type="button" className={`${card} px-2.5 py-2 ${open ? cardOpen : ''}`} onClick={onToggle}>
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="text-[10px] font-medium leading-none text-zinc-500">{label}</div>
-            <div className="truncate text-[13px] font-semibold leading-tight text-white">{value}</div>
+      <div className={`${card} flex items-center gap-2 px-2.5 py-2 ${open ? cardOpen : ''}`}>
+        <button
+          type="button"
+          className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-600"
+          onClick={onToggle}
+        >
+          <div className="text-[10px] font-medium leading-none text-zinc-500">{label}</div>
+          <div className="truncate text-[13px] font-semibold leading-tight text-white">{value}</div>
+        </button>
+        {trailing ? (
+          <div className="shrink-0" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+            {trailing}
           </div>
-          <div className="shrink-0">{trailing}</div>
-        </div>
-      </button>
+        ) : null}
+      </div>
       {open && children ? children : null}
     </div>
   )
