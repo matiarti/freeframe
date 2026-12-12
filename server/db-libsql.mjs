@@ -5,6 +5,7 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 import { stableUserId } from './userId.mjs'
 import { MAX_PROJECTS_PER_USER } from './db-core.mjs'
 import { CRM_SCHEMA, buildCrmSnapshot, LEAD_STAGES } from './crm.mjs'
+import { SHARE_MIGRATION } from './share.mjs'
 
 const gz = (obj) => gzipSync(Buffer.from(JSON.stringify(obj ?? null)))
 const ungz = (buf) => {
@@ -46,6 +47,9 @@ ${CRM_SCHEMA}
 async function migrate(client) {
   for (const stmt of SCHEMA.split(';').map((s) => s.trim()).filter(Boolean)) {
     await client.execute(stmt)
+  }
+  for (const stmt of SHARE_MIGRATION.split(';').map((s) => s.trim()).filter(Boolean)) {
+    try { await client.execute(stmt) } catch { /* already migrated */ }
   }
 }
 
@@ -181,6 +185,46 @@ export async function openTursoDb(url, authToken) {
     async deleteProject(id, userId) {
       const r = await client.execute({ sql: 'DELETE FROM projects WHERE id = ? AND user_id = ?', args: [id, userId] })
       return r.rowsAffected > 0
+    },
+
+    async getProjectShare(id) {
+      const r = rowsOf(await client.execute({ sql: 'SELECT user_id, share_token FROM projects WHERE id = ?', args: [id] }))[0]
+      return r ? { user_id: r.user_id, share_token: r.share_token } : null
+    },
+
+    async getProjectByShareToken(token) {
+      const r = rowsOf(await client.execute({
+        sql: 'SELECT id, user_id, name, rev, updated_at, canvas, meta FROM projects WHERE share_token = ?',
+        args: [token],
+      }))[0]
+      if (!r) return null
+      return {
+        id: r.id,
+        ownerId: r.user_id,
+        name: r.name,
+        rev: r.rev,
+        updatedAt: r.updated_at,
+        canvas: ungz(r.canvas),
+        meta: ungz(r.meta),
+      }
+    },
+
+    async setProjectShare(id, userId, token) {
+      const r = await client.execute({
+        sql: 'UPDATE projects SET share_token = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        args: [token, now(), id, userId],
+      })
+      return r.rowsAffected > 0
+    },
+
+    async saveProjectAsCollaborator(id, { name, canvas, meta, baseRev }) {
+      const cur = rowsOf(await client.execute({ sql: 'SELECT * FROM projects WHERE id = ?', args: [id] }))[0]
+      if (!cur) return { status: 404 }
+      const r = await client.execute({
+        sql: 'UPDATE projects SET name = ?, canvas = ?, meta = ?, rev = rev + 1, updated_at = ? WHERE id = ? AND rev = ?',
+        args: [String(name ?? cur.name).slice(0, 80), gz(canvas), gz(meta), now(), id, baseRev],
+      })
+      return r.rowsAffected ? { status: 200, rev: baseRev + 1 } : { status: 409, rev: cur.rev }
     },
 
     async setUserKey(userId, enc, last4) {

@@ -9,6 +9,7 @@ import { stableUserId } from './userId.mjs'
 import { MAX_PROJECTS_PER_USER, MAX_PROJECT_BYTES } from './db-core.mjs'
 import { openTursoDb } from './db-libsql.mjs'
 import { CRM_SCHEMA, buildCrmSnapshot, LEAD_STAGES } from './crm.mjs'
+import { SHARE_MIGRATION } from './share.mjs'
 
 export { MAX_PROJECT_BYTES, MAX_PROJECTS_PER_USER }
 
@@ -47,6 +48,9 @@ function openSqliteDb(file = ':memory:') {
     CREATE INDEX IF NOT EXISTS projects_user ON projects (user_id, updated_at DESC);
     ${CRM_SCHEMA.split(';').map((s) => s.trim()).filter(Boolean).join(';\n    ')};
   `)
+  for (const stmt of SHARE_MIGRATION.split(';').map((s) => s.trim()).filter(Boolean)) {
+    try { db.exec(stmt) } catch { /* column/index may already exist */ }
+  }
   const q = {
     userByProvider: db.prepare('SELECT * FROM users WHERE provider = ? AND provider_id = ?'),
     insertUser: db.prepare('INSERT INTO users (id, provider, provider_id, email, name, avatar, created_at, last_login) VALUES (?,?,?,?,?,?,?,?)'),
@@ -66,6 +70,11 @@ function openSqliteDb(file = ':memory:') {
     owns: db.prepare('SELECT 1 AS ok FROM projects WHERE id = ? AND user_id = ?'),
     getChat: db.prepare('SELECT chat FROM projects WHERE id = ? AND user_id = ?'),
     delProject: db.prepare('DELETE FROM projects WHERE id = ? AND user_id = ?'),
+    getShare: db.prepare('SELECT user_id, share_token FROM projects WHERE id = ?'),
+    getByShare: db.prepare('SELECT id, user_id, name, rev, updated_at, canvas, meta FROM projects WHERE share_token = ?'),
+    setShare: db.prepare('UPDATE projects SET share_token = ?, updated_at = ? WHERE id = ? AND user_id = ?'),
+    getById: db.prepare('SELECT * FROM projects WHERE id = ?'),
+    saveById: db.prepare('UPDATE projects SET name = ?, canvas = ?, meta = ?, rev = rev + 1, updated_at = ? WHERE id = ? AND rev = ?'),
     setKey: db.prepare('INSERT INTO user_keys (user_id, enc, last4, updated_at) VALUES (?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET enc = excluded.enc, last4 = excluded.last4, updated_at = excluded.updated_at'),
     getKey: db.prepare('SELECT enc, last4 FROM user_keys WHERE user_id = ?'),
     delKey: db.prepare('DELETE FROM user_keys WHERE user_id = ?'),
@@ -128,6 +137,33 @@ function openSqliteDb(file = ':memory:') {
     getChat: (id, userId) => ungz(q.getChat.get(id, userId)?.chat),
     saveChat: (id, userId, chat) => q.saveChat.run(chat ? gz(chat) : null, id, userId).changes > 0,
     deleteProject: (id, userId) => q.delProject.run(id, userId).changes > 0,
+
+    getProjectShare(id) {
+      const r = q.getShare.get(id)
+      return r ? { user_id: r.user_id, share_token: r.share_token } : null
+    },
+    getProjectByShareToken(token) {
+      const r = q.getByShare.get(token)
+      if (!r) return null
+      return {
+        id: r.id,
+        ownerId: r.user_id,
+        name: r.name,
+        rev: r.rev,
+        updatedAt: r.updated_at,
+        canvas: ungz(r.canvas),
+        meta: ungz(r.meta),
+      }
+    },
+    setProjectShare(id, userId, token) {
+      return q.setShare.run(token, now(), id, userId).changes > 0
+    },
+    saveProjectAsCollaborator(id, { name, canvas, meta, baseRev }) {
+      const cur = q.getById.get(id)
+      if (!cur) return { status: 404 }
+      const r = q.saveById.run(String(name ?? cur.name).slice(0, 80), gz(canvas), gz(meta), now(), id, baseRev)
+      return r.changes ? { status: 200, rev: baseRev + 1 } : { status: 409, rev: cur.rev }
+    },
     setUserKey: (userId, enc, last4) => { q.setKey.run(userId, enc, last4, now()) },
     getUserKey: (userId) => { const r = q.getKey.get(userId); return r ? { enc: r.enc, last4: r.last4 } : null },
     deleteUserKey: (userId) => q.delKey.run(userId).changes > 0,
@@ -200,6 +236,10 @@ function wrapAsync(store) {
     createLead: wrap(store.createLead),
     updateLead: wrap(store.updateLead),
     deleteLead: wrap(store.deleteLead),
+    getProjectShare: wrap(store.getProjectShare),
+    getProjectByShareToken: wrap(store.getProjectByShareToken),
+    setProjectShare: wrap(store.setProjectShare),
+    saveProjectAsCollaborator: wrap(store.saveProjectAsCollaborator),
   }
 }
 

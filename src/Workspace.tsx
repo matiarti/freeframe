@@ -26,6 +26,9 @@ import { engine, type SavedProject } from './persist'
 import { parseProjectFile } from './projectFile'
 import { isWorkspaceArchive, parseWorkspaceFileBytes } from './workspaceFile'
 import { closeConn, setProject as setBrowserProject } from './browserClient'
+import { connectCollab, disconnectCollab } from './collab'
+import { CollabCursors } from './CollabCursors'
+import { rememberShareToken, recallShareToken, setActiveShareToken, clearShareToken } from './shareSession'
 import type { User } from './Auth'
 import * as logos from './logos'
 import { tokenStore } from './tokens'
@@ -64,7 +67,7 @@ function resolveTldrawLicenseKey() {
   return String(import.meta.env.VITE_TLDRAW_LICENSE_KEY || '').trim()
 }
 
-export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?: boolean; onSignOut: () => void }) {
+export function Workspace({ user, crmAdmin, joinShareToken, onSignOut }: { user: User; crmAdmin?: boolean; joinShareToken?: string; onSignOut: () => void }) {
   const [projects, setProjects] = useState<ProjectInfo[]>([])
   const [project, setOpen] = useState<SavedProject | null>(null)
   const [loadingMsg, setLoadingMsg] = useState('Loading your project…')
@@ -74,6 +77,7 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
   const openGen = useRef(0)
   const [tldrawLicenseKey, setTldrawLicenseKey] = useState(resolveTldrawLicenseKey)
   const [licenseChecked, setLicenseChecked] = useState(() => !!resolveTldrawLicenseKey())
+  const [collaborator, setCollaborator] = useState(false)
   const { leftCollapsed, rightCollapsed, toggleLeft, toggleRight, expandRight, toggleZen } = useShellCollapse()
 
   useEffect(() => {
@@ -107,6 +111,15 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
     try {
       const p = await api<SavedProject>(`/api/projects/${id}`)
       if (gen !== openGen.current) return
+      const isCollab = p.role === 'collaborator'
+      setCollaborator(isCollab)
+      if (isCollab) {
+        const t = recallShareToken(id)
+        if (t) setActiveShareToken(t)
+      } else {
+        clearShareToken(id)
+        setActiveShareToken('')
+      }
       engine.detach()
       setBrowserProject(p.id)
       engine.stage(p)
@@ -188,6 +201,22 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
     }, 4000)
     ;(async () => {
       try {
+        if (joinShareToken) {
+          let foundationOk = await loadUserFoundation()
+          if (!foundationOk) foundationOk = await loadUserFoundation()
+          if (cancelled) return
+          const p = await api<SavedProject & { shareToken?: string }>(`/api/share/${joinShareToken}`)
+          if (cancelled) return
+          rememberShareToken(p.id, joinShareToken)
+          setActiveShareToken(joinShareToken)
+          setCollaborator(true)
+          setProjects([{ id: p.id, name: p.name }])
+          engine.detach()
+          setBrowserProject(p.id)
+          engine.stage(p)
+          setOpen(p)
+          return
+        }
         let foundationOk = await loadUserFoundation()
         if (!foundationOk && !cancelled) foundationOk = await loadUserFoundation()
         if (cancelled) return
@@ -227,7 +256,9 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
       window.removeEventListener('pagehide', onLeave)
       window.removeEventListener('beforeunload', onLeave)
       engine.detach()
+      disconnectCollab()
       resetUserFoundationSession()
+      clearShareToken()
     }
   }, [])
 
@@ -266,6 +297,8 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
       engine.dirty()
       focusBounds(editor, new Box(0, 0, 1100, 380), false)
     }
+    if (project) connectCollab(editor, project.id)
+    return () => disconnectCollab()
   }, [project])
 
   async function rename(id: string, name: string) {
@@ -356,6 +389,7 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
               user={user}
               projects={projects}
               currentId={project.id}
+              collaborator={collaborator}
               switching={switching}
               switchError={switchError}
               onDismissSwitchError={() => setSwitchError('')}
@@ -369,6 +403,7 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
               onImportFp={importFp}
               onSaveAsNew={saveAsNew}
             />
+            <CollabCursors />
           </ShellTopRail>
           <CanvasShortcuts onToggleShell={toggleZen} />
           <ImportProvider>

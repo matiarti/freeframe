@@ -17,7 +17,7 @@ import {
 } from './localProjectBackup.ts'
 
 export type ChatMsg = { id: number; role: 'user' | 'assistant' | 'event' | 'error' | 'usage'; text: string }
-export type SavedProject = { id: string; name: string; rev: number; canvas: any; meta: any; chat: { units: number } | null }
+export type SavedProject = { id: string; name: string; rev: number; canvas: any; meta: any; chat: { units: number } | null; role?: 'owner' | 'collaborator' }
 type Status = 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'conflict' | 'missing'
 export type SaveState = { status: Status; message: string }
 

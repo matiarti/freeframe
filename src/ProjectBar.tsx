@@ -16,6 +16,8 @@ import { readLocalBackup, flushLocalProjectBackup } from './localProjectBackup'
 import { flushUserFoundation } from './userFoundation'
 import { AccountMenu, type User } from './Auth'
 import { ApiKeyDialog, OPEN_KEY } from './ApiKey'
+import { ShareProjectModal } from './ShareProject'
+import { getCollabPeers, subscribePeers } from './collab'
 
 export type ProjectInfo = { id: string; name: string }
 
@@ -52,6 +54,7 @@ function saveStatusLabel(st: { status: keyof typeof LABEL; message: string }) {
 
 export function ProjectBar(p: {
   user: User; projects: ProjectInfo[]; currentId: string
+  collaborator?: boolean
   switching?: boolean; switchError?: string; onDismissSwitchError?: () => void
   onOpen: (id: string) => void; onNew: () => void
   onRename: (id: string, name: string) => void; onDelete: (id: string) => void; onReorder?: (ids: string[]) => void
@@ -76,6 +79,8 @@ export function ProjectBar(p: {
   const [importBusy, setImportBusy] = useState(false)
   const [importError, setImportError] = useState('')
   const [localBackupAt, setLocalBackupAt] = useState<number | null>(null)
+  const [shareOpen, setShareOpen] = useState(false)
+  const collabPeers = useSyncExternalStore(subscribePeers, getCollabPeers)
   const importInputRef = useRef<HTMLInputElement>(null)
   const editor = useEditor()
 
@@ -157,7 +162,9 @@ export function ProjectBar(p: {
 
   const variant = p.variant ?? (p.embedded ? 'panel' : 'floating')
 
-  const projectsPicker = (
+  const projectsPicker = p.collaborator ? (
+    <span className="truncate px-1 text-sm font-semibold text-zinc-100">{current?.name || 'Shared project'}</span>
+  ) : (
     <ProjectsFlyout
       trigger={variant === 'rail' ? 'rail' : 'chip'}
       projects={p.projects}
@@ -209,9 +216,19 @@ export function ProjectBar(p: {
     </Badge>
   )
 
+  const online = collabPeers.length > 0 ? (
+    <Badge color="blue" title={collabPeers.map((x) => x.name).join(', ')}>
+      {collabPeers.length + 1} online
+    </Badge>
+  ) : null
+
   const actions = (
     <>
+      {online}
       {statusEl}
+      {!p.collaborator ? (
+        <Button size="sm" variant="ghost" onClick={() => setShareOpen(true)}>Share</Button>
+      ) : null}
       <Dropdown>
         <Dropdown.Trigger>
           <Button size="sm" variant="ghost" square aria-label="Project actions">•••</Button>
@@ -278,7 +295,9 @@ export function ProjectBar(p: {
           >
             Tune up email project…
           </Dropdown.Item>
-          <Dropdown.Item variant="danger" onClick={() => setDeletingId(p.currentId)}>Delete project…</Dropdown.Item>
+          {!p.collaborator ? (
+            <Dropdown.Item variant="danger" onClick={() => setDeletingId(p.currentId)}>Delete project…</Dropdown.Item>
+          ) : null}
         </Dropdown.Menu>
       </Dropdown>
       <AccountMenu user={p.user} onSignOut={p.onSignOut} onApiKey={() => setKeyOpen(true)} crmAdmin={p.crmAdmin} />
@@ -290,9 +309,11 @@ export function ProjectBar(p: {
       <div className="flex h-full min-w-0 flex-1 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           {projectsPicker}
-          <Tooltip content="New project">
-            <Button size="sm" variant="ghost" square icon={PlusIcon} aria-label="New project" onClick={p.onNew} />
-          </Tooltip>
+          {!p.collaborator ? (
+            <Tooltip content="New project">
+              <Button size="sm" variant="ghost" square icon={PlusIcon} aria-label="New project" onClick={p.onNew} />
+            </Tooltip>
+          ) : null}
         </div>
         <div className="flex h-full shrink-0 items-center gap-1">{actions}</div>
       </div>
@@ -424,6 +445,7 @@ export function ProjectBar(p: {
       />
 
       <ApiKeyDialog open={keyOpen} onOpenChange={setKeyOpen} />
+      <ShareProjectModal projectId={p.currentId} open={shareOpen} onOpenChange={setShareOpen} />
 
       <Modal open={!!importError} onOpenChange={(o) => { if (!o) setImportError('') }}>
         <div className="flex flex-col gap-3">

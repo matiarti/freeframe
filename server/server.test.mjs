@@ -110,6 +110,27 @@ for (const [m, body] of [['GET'], ['PUT', { canvas: {}, meta: {}, baseRev: 1 }],
 assert.equal((await call('GET', '/api/projects/not-a-uuid', { cookie: alice.cookie })).status, 404)
 assert.equal((await call('GET', `/api/projects/${P.id}`, { cookie: alice.cookie }).then((r) => r.json())).name, 'Renamed', 'bob changed nothing')
 
+// ---- public share link + collaborator access ----
+let share = await (await call('POST', `/api/projects/${P.id}/share`, { cookie: alice.cookie, body: { enabled: true } })).json()
+assert.ok(share.enabled && share.token)
+const viaShare = await (await call('GET', `/api/share/${share.token}`, { cookie: bob.cookie })).json()
+assert.equal(viaShare.id, P.id)
+assert.equal(viaShare.role, 'collaborator')
+assert.ok(!viaShare.meta?.ui, 'collaborator does not get owner chat UI')
+const bobGet = await call('GET', `/api/projects/${P.id}`, { cookie: bob.cookie, headers: { 'X-Share-Token': share.token } })
+assert.equal(bobGet.status, 200)
+assert.equal((await bobGet.json()).role, 'collaborator')
+assert.equal((await call('PUT', `/api/projects/${P.id}`, {
+  cookie: bob.cookie,
+  headers: { 'X-Share-Token': share.token },
+  body: { canvas: { shared: true }, meta: {}, baseRev: 1 },
+})).status, 200)
+assert.deepEqual((await (await call('GET', `/api/projects/${P.id}`, { cookie: alice.cookie })).json()).canvas, { shared: true })
+assert.equal((await call('DELETE', `/api/projects/${P.id}`, { cookie: bob.cookie, headers: { 'X-Share-Token': share.token } })).status, 404)
+share = await (await call('POST', `/api/projects/${P.id}/share`, { cookie: alice.cookie, body: { enabled: false } })).json()
+assert.equal(share.enabled, false)
+assert.equal((await call('GET', `/api/projects/${P.id}`, { cookie: bob.cookie, headers: { 'X-Share-Token': share.token } })).status, 404)
+
 // ---- chat: streams, is owner-only, and survives a server restart ----
 const chatCall = (cookie, id, text) => call('POST', '/api/chat', { cookie, body: { chatId: id, text, frames: [], tokensCss: ':root{}' } })
 let r = await chatCall(alice.cookie, P.id, 'make a hero')

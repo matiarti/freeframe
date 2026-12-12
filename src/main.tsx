@@ -17,6 +17,11 @@ function useAppRoute() {
   return hash
 }
 
+function shareTokenFromHash(hash: string) {
+  const m = /^#\/s\/([A-Za-z0-9_-]+)$/.exec(hash)
+  return m?.[1] || ''
+}
+
 function Root() {
   const { user, setUser, crmAdmin } = useMe()
   const route = useAppRoute()
@@ -30,7 +35,16 @@ function Root() {
   }
   if (!user) return <LoginScreen />
   if (route === '#/crm') return <CrmDashboard user={user} crmAdmin={crmAdmin} onSignOut={() => setUser(null)} />
-  return <Workspace key={user.id} user={user} crmAdmin={crmAdmin} onSignOut={() => setUser(null)} />
+  const joinShare = shareTokenFromHash(route)
+  return (
+    <Workspace
+      key={`${user.id}:${joinShare || 'home'}`}
+      user={user}
+      crmAdmin={crmAdmin}
+      joinShareToken={joinShare || undefined}
+      onSignOut={() => setUser(null)}
+    />
+  )
 }
 
 createRoot(document.getElementById('root')!).render(<FluxProvider><Root /></FluxProvider>)

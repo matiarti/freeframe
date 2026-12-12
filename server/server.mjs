@@ -8,6 +8,9 @@ import { openDb, MAX_PROJECT_BYTES, tursoEnv } from './db.mjs'
 import { createAuth, createMockIdp } from './auth.mjs'
 import { createVault } from './vault.mjs'
 import { isCrmAdmin, LEAD_STAGES, mapLeadRow } from './crm.mjs'
+import { createCollabWss, tryCollabUpgrade } from './collab.mjs'
+import { resolveProjectAccess, shareTokenFromRequest } from './share.mjs'
+import crypto from 'node:crypto'
 
 // This process can spend your API budget and drive a Chrome that is logged in to your accounts.
 // So: listen on loopback only, refuse any request that a web page on another origin could have caused,
@@ -252,26 +255,79 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
           return p ? send(res, 201, p) : send(res, 409, { error: 'Project limit reached. Delete one first.' })
         }
       }
+      if ((m = /^\/api\/projects\/([^/]+)\/share$/.exec(path))) {
+        const id = m[1]
+        if (!UUID.test(id) || !(await db.ownsProject(id, user.id))) return send(res, 404, { error: 'not found' })
+        if (req.method === 'GET') {
+          const row = await db.getProjectShare(id)
+          const token = row?.share_token || null
+          return send(res, 200, { enabled: !!token, token })
+        }
+        if (req.method === 'POST') {
+          const b = await readJson(req, 10_000)
+          if (b.enabled === false) {
+            await db.setProjectShare(id, user.id, null)
+            return send(res, 200, { enabled: false, token: null })
+          }
+          let token = (await db.getProjectShare(id))?.share_token
+          if (!token) token = crypto.randomBytes(18).toString('base64url')
+          await db.setProjectShare(id, user.id, token)
+          return send(res, 200, { enabled: true, token })
+        }
+      }
+
+      if ((m = /^\/api\/share\/([^/]+)$/.exec(path))) {
+        const token = m[1]
+        if (req.method !== 'GET') return send(res, 405, { error: 'method not allowed' })
+        const p = await db.getProjectByShareToken(token)
+        if (!p) return send(res, 404, { error: 'not found' })
+        const meta = p.meta && typeof p.meta === 'object' ? { ...p.meta, ui: undefined } : p.meta
+        return send(res, 200, {
+          id: p.id,
+          name: p.name,
+          rev: p.rev,
+          canvas: p.canvas,
+          meta,
+          chat: null,
+          role: 'collaborator',
+          shareToken: token,
+        })
+      }
+
       if ((m = /^\/api\/projects\/([^/]+)$/.exec(path))) {
         const id = m[1]
         if (!UUID.test(id)) return send(res, 404, { error: 'not found' })
+        const share = shareTokenFromRequest(req)
+        const access = await resolveProjectAccess(db, id, user.id, share)
         if (req.method === 'GET') {
-          const p = await db.getProject(id, user.id)
-          if (!p) return send(res, 404, { error: 'not found' })
-          return send(res, 200, { id: p.id, name: p.name, rev: p.rev, canvas: p.canvas, meta: p.meta, chat: p.chat ? { units: p.chat.units || 0 } : null })
+          if (!access) return send(res, 404, { error: 'not found' })
+          if (access.role === 'owner') {
+            const p = await db.getProject(id, user.id)
+            if (!p) return send(res, 404, { error: 'not found' })
+            return send(res, 200, { id: p.id, name: p.name, rev: p.rev, canvas: p.canvas, meta: p.meta, chat: p.chat ? { units: p.chat.units || 0 } : null, role: 'owner' })
+          }
+          const p = await db.getProjectByShareToken(share)
+          if (!p || p.id !== id) return send(res, 404, { error: 'not found' })
+          const meta = p.meta && typeof p.meta === 'object' ? { ...p.meta, ui: undefined } : p.meta
+          return send(res, 200, { id: p.id, name: p.name, rev: p.rev, canvas: p.canvas, meta, chat: null, role: 'collaborator' })
         }
         if (req.method === 'PUT') {
+          if (!access) return send(res, 404, { error: 'not found' })
           const b = await readJson(req, MAX_PROJECT_BYTES)
           if (!Number.isInteger(b.baseRev)) return send(res, 400, { error: 'baseRev required' })
-          const r = await db.saveProject(id, user.id, { name: b.name, canvas: b.canvas, meta: b.meta, baseRev: b.baseRev })
+          const r = access.role === 'owner'
+            ? await db.saveProject(id, user.id, { name: b.name, canvas: b.canvas, meta: b.meta, baseRev: b.baseRev })
+            : await db.saveProjectAsCollaborator(id, { name: b.name, canvas: b.canvas, meta: b.meta, baseRev: b.baseRev })
           if (r.status === 404) return send(res, 404, { error: 'not found' })
           return send(res, r.status, r.status === 200 ? { rev: r.rev } : { error: 'This project was changed in another tab or window.', rev: r.rev })
         }
         if (req.method === 'PATCH') {
+          if (access?.role !== 'owner') return send(res, 404, { error: 'not found' })
           const name = String((await readJson(req, 10_000)).name || '').trim()
           return (await db.renameProject(id, user.id, name || 'Untitled')) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not found' })
         }
         if (req.method === 'DELETE') {
+          if (access?.role !== 'owner') return send(res, 404, { error: 'not found' })
           if (!(await db.deleteProject(id, user.id))) return send(res, 404, { error: 'not found' })
           resetChat(id)
           for (const [k, s] of sessions) if (k.startsWith(`${user.id}:${id}:`)) s.close()
@@ -333,9 +389,14 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
 
   // Live browser: one WebSocket per canvas browser shape. Same rules as HTTP: local host, same origin, signed in, owns the project.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8_000_000 })
+  const collabWss = createCollabWss()
   server.on('upgrade', (req, socket, head) => {
     void (async () => {
       const url = new URL(req.url, 'http://x')
+      if (url.pathname === '/api/collab') {
+        const handled = await tryCollabUpgrade({ req, socket, head, wss: collabWss, db, auth, allowed, sameOrigin, UUID })
+        if (handled) return
+      }
       const reject = (line) => { socket.write(`HTTP/1.1 ${line}\r\n\r\n`); socket.destroy() }
       if (url.pathname !== '/api/browser' || !allowed(req) || !sameOrigin(req)) return reject('403 Forbidden')
       const user = await auth.userFromRequest(req)
@@ -365,7 +426,7 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
     server.listen(port, '127.0.0.1', () => console.log(`api on 127.0.0.1:${server.address().port} ${mock ? '(MOCK model + mock sign-in)' : '(Anthropic)'}`))
   }
   server.db = db
-  server.stop = async () => { wss.close(); server.close(); await closeBrowser(); await db.close() }
+  server.stop = async () => { wss.close(); collabWss.close(); server.close(); await closeBrowser(); await db.close() }
   return server
 }
 

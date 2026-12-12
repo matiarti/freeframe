@@ -1,3 +1,5 @@
+import { getActiveShareToken } from './shareSession'
+
 export class ApiError extends Error {
   constructor(public status: number, message: string, public body?: any) { super(message) }
 }
@@ -28,7 +30,10 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     r = await fetch(path, {
       method,
       signal: ctrl.signal,
-      headers: hasBody ? { 'content-type': 'application/json' } : undefined,
+      headers: {
+        ...(hasBody ? { 'content-type': 'application/json' } : {}),
+        ...(getActiveShareToken() ? { 'X-Share-Token': getActiveShareToken() } : {}),
+      },
       body: hasBody ? JSON.stringify(opts.body ?? {}) : undefined,
     })
   } catch (e: any) {
