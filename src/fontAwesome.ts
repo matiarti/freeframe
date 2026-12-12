@@ -128,14 +128,15 @@ function fontAwesomeSelfHosted(): boolean {
 }
 
 export function fontAwesomeHeadTags(): string {
-  if (fontAwesomeSelfHosted()) {
-    return FA_PRO_CSS.map(
-      (href) => `<link rel="stylesheet" href="${href}" crossorigin="anonymous">`,
-    ).join('')
-  }
   const kit = fontAwesomeKitId()
   if (kit) {
     return `<script src="https://kit.fontawesome.com/${encodeURIComponent(kit)}.js" crossorigin="anonymous"></script>`
+  }
+  // Self-hosted Pro CSS only in local dev; production deploys use CDN unless a kit is configured.
+  if (fontAwesomeSelfHosted() && import.meta.env.DEV) {
+    return FA_PRO_CSS.map(
+      (href) => `<link rel="stylesheet" href="${href}" crossorigin="anonymous">`,
+    ).join('')
   }
   return `<link rel="stylesheet" href="${FONT_AWESOME_CDN}" crossorigin="anonymous" referrerpolicy="no-referrer">`
 }

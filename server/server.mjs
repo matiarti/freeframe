@@ -143,12 +143,14 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
 
       // ---- public ----
       if (req.method === 'GET' && path === '/api/health') {
+        const lk = (process.env.TLDRAW_LICENSE_KEY || process.env.VITE_TLDRAW_LICENSE_KEY || '').trim()
         return send(res, 200, {
           ok: true,
           mock,
           hasKey: !!process.env.ANTHROPIC_API_KEY && !requireOwn(),
           browsers: sessions.size,
           chatTools: CHAT_TOOL_NAMES,
+          tldrawLicenseKey: lk || undefined,
         })
       }
       if (mockIdp && path.startsWith('/api/mock-idp/')) return mockIdp(req, res, url, readForm)

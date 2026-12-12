@@ -12,7 +12,8 @@ const faInstalled = fs.existsSync(path.join(root, 'public/fontawesome/css/fontaw
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, root, '')
   const faKit = (env.FA_SECRET || '').trim()
-  const faPro = env.FA_PRO === '1' || faInstalled || !!faKit
+  // FA_PRO=1 alone must not enable Pro CSS paths without actual kit or self-hosted files (Vercel has neither).
+  const faPro = faInstalled || !!faKit
   const tldrawLicense = (env.VITE_TLDRAW_LICENSE_KEY || env.TLDRAW_LICENSE_KEY || '').trim()
   return {
     plugins: [react(), tailwindcss(), ...(command === 'build' ? [viteSingleFile()] : [])],

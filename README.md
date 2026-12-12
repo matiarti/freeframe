@@ -94,7 +94,7 @@ The Vite build is static; **auth, projects, chat, and settings need the Node API
 
 1. Import the repo in Vercel (framework: Vite, or use the included `vercel.json`).
 2. Set environment variables (Project → Settings → Environment Variables), at minimum:
-   - `VITE_TLDRAW_LICENSE_KEY` = your [tldraw license key](https://tldraw.dev/pricing) (**required** — without it the canvas hides after ~5s in production).
+   - `TLDRAW_LICENSE_KEY` = your [tldraw license key](https://tldraw.dev/get-a-license/hobby) (**required** for production — free hobby or 100-day trial). Server env is enough; no frontend rebuild needed. Alternatively `VITE_TLDRAW_LICENSE_KEY` at build time.
    - `PUBLIC_URL` = `https://your-deployment.vercel.app` (must match the site you open; used for OAuth callbacks).
    - **Do not set `ANTHROPIC_API_KEY` on Vercel** — production always requires each user to add their own key (Account menu → API key).
    - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` and/or `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`, with provider callback URLs like `https://your-deployment.vercel.app/api/auth/callback/google`.

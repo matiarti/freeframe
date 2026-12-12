@@ -41,12 +41,36 @@ function seed(editor: Editor) {
   ] as any)
 }
 
+function resolveTldrawLicenseKey() {
+  return String(import.meta.env.VITE_TLDRAW_LICENSE_KEY || '').trim()
+}
+
 export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const [projects, setProjects] = useState<ProjectInfo[]>([])
   const [project, setOpen] = useState<SavedProject | null>(null)
   const [loadingMsg, setLoadingMsg] = useState('Loading your project…')
   const [error, setError] = useState('')
+  const [tldrawLicenseKey, setTldrawLicenseKey] = useState(resolveTldrawLicenseKey)
+  const [licenseChecked, setLicenseChecked] = useState(() => !!resolveTldrawLicenseKey())
   const { leftCollapsed, rightCollapsed, toggleLeft, toggleRight, expandRight, toggleZen } = useShellCollapse()
+
+  useEffect(() => {
+    if (tldrawLicenseKey) {
+      setLicenseChecked(true)
+      return
+    }
+    let gone = false
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((h) => {
+        if (gone) return
+        const k = String(h.tldrawLicenseKey || '').trim()
+        if (k) setTldrawLicenseKey(k)
+      })
+      .catch(() => {})
+      .finally(() => { if (!gone) setLicenseChecked(true) })
+    return () => { gone = true }
+  }, [tldrawLicenseKey])
 
   const open = useCallback(async (id: string, opts?: { keepMounted?: boolean }) => {
     if (engine.hasEditor) await engine.flush().catch(() => {})
@@ -152,12 +176,23 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   }
 
   if (error) return <div className="fixed inset-0 flex items-center justify-center p-6"><Callout variant="danger" heading="Could not load your projects" text={error} actions={<Button size="sm" onClick={() => location.reload()}>Retry</Button>} /></div>
+  if (project && licenseChecked && !tldrawLicenseKey && import.meta.env.PROD) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center p-6 bg-zinc-950">
+        <Callout
+          variant="warning"
+          heading="tldraw license required"
+          text={<>Add <code>TLDRAW_LICENSE_KEY</code> in Vercel (server env) or <code>VITE_TLDRAW_LICENSE_KEY</code> at build time. Free hobby or 100-day trial: <a className="underline" href="https://tldraw.dev/get-a-license/hobby" target="_blank" rel="noreferrer">tldraw.dev/get-a-license</a>. Include <code>funnypapers.vercel.app</code> on the key.</>}
+        />
+      </div>
+    )
+  }
   return (
     <div className="pf-workspace dark fixed inset-0 bg-zinc-950">
-      {project ? (
+      {project && (!import.meta.env.PROD || tldrawLicenseKey) ? (
         <Tldraw
-          key={project.id}
-          licenseKey={import.meta.env.VITE_TLDRAW_LICENSE_KEY}
+          key={`${project.id}:${tldrawLicenseKey}`}
+          licenseKey={tldrawLicenseKey || undefined}
           shapeUtils={shapeUtils}
           components={tldrawComponents}
           options={tldrawOptions}
@@ -191,7 +226,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
       ) : (
         <div className="fixed inset-0 flex flex-col items-center justify-center gap-3 p-6 bg-zinc-950">
           <Skeleton className="h-8 w-48" />
-          <Text variant="subtle">{loadingMsg}</Text>
+          <Text variant="subtle">{project && !licenseChecked ? 'Checking license…' : loadingMsg}</Text>
         </div>
       )}
     </div>
