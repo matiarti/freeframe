@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import http from 'node:http'
-import { startServer } from './server.mjs'
+import { allowed, sameOrigin, startServer } from './server.mjs'
 import { emailAllowed } from './auth.mjs'
 import { chats } from './chat.mjs'
 
@@ -174,6 +174,21 @@ assert.equal((await call('GET', `/api/projects/${P.id}`, { cookie: alice.cookie 
 const lo = await call('POST', '/api/auth/logout', { cookie: alice.cookie, body: {} })
 assert.match(lo.headers.getSetCookie().join(), /pf_session=; .*Max-Age=0/)
 assert.equal((await call('GET', '/api/me', { cookie: alice.cookie })).status, 401, 'session is dead server-side')
+
+// ---- Vercel: production alias vs deployment hostname ----
+{
+  const prev = { VERCEL: process.env.VERCEL, PUBLIC_URL: process.env.PUBLIC_URL, VERCEL_URL: process.env.VERCEL_URL }
+  process.env.VERCEL = '1'
+  delete process.env.PUBLIC_URL
+  process.env.VERCEL_URL = 'freeframe-git-main-example.vercel.app'
+  const alias = { headers: { host: 'funnypapers.vercel.app' } }
+  assert.ok(allowed(alias), 'GET without Origin on *.vercel.app')
+  const page = { headers: { host: 'funnypapers.vercel.app', origin: 'https://funnypapers.vercel.app' } }
+  assert.ok(allowed(page) && sameOrigin(page), 'browser same host')
+  const csrf = { headers: { host: 'funnypapers.vercel.app', origin: 'https://other-project.vercel.app' } }
+  assert.ok(!sameOrigin(csrf), 'other vercel app cannot POST as user')
+  Object.assign(process.env, prev)
+}
 
 console.log('server tests passed')
 await s.stop()

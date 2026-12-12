@@ -14,33 +14,66 @@ import { createVault } from './vault.mjs'
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/
 const localOrigin = (o) => { try { return LOCAL.test(new URL(o).host) } catch { return false } }
 
-function deployedOrigins() {
-  const out = []
-  for (const raw of [process.env.PUBLIC_URL, process.env.VERCEL_URL && `https://${process.env.VERCEL_URL}`]) {
-    if (!raw) continue
-    try { out.push(new URL(raw).origin) } catch { /* skip */ }
-  }
-  return out
+const urlish = (raw) => {
+  if (!raw) return null
+  const s = String(raw).trim()
+  if (!s) return null
+  try { return new URL(s.includes('://') ? s : `https://${s}`) } catch { return null }
 }
 
-function deployedHost(host) {
-  return deployedOrigins().some((o) => { try { return new URL(o).host === host } catch { return false } })
+function configuredUrls() {
+  return [
+    process.env.PUBLIC_URL,
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+  ].map(urlish).filter(Boolean)
+}
+
+function deployedOrigins() {
+  return configuredUrls().map((u) => u.origin)
+}
+
+function deployedHosts() {
+  return new Set(configuredUrls().map((u) => u.host))
+}
+
+export function effectiveHost(req) {
+  const xf = req.headers['x-forwarded-host']
+  if (xf) return String(xf).split(',')[0].trim()
+  return req.headers.host || ''
+}
+
+function hostAllowed(host) {
+  if (LOCAL.test(host)) return true
+  if (deployedHosts().has(host)) return true
+  // Production/custom alias (e.g. funnypapers.vercel.app) often differs from VERCEL_URL on the deployment.
+  if (process.env.VERCEL === '1' && host.endsWith('.vercel.app')) return true
+  return false
 }
 
 export function allowed(req) {
-  const host = req.headers.host || ''
-  if (!LOCAL.test(host) && !deployedHost(host)) return false
+  const host = effectiveHost(req)
+  if (!hostAllowed(host)) return false
   const o = req.headers.origin
   if (!o) return true
   if (localOrigin(o)) return true
+  try {
+    const oh = new URL(o).host
+    if (oh === host) return true
+  } catch { /* bad origin */ }
   return deployedOrigins().includes(o)
 }
 /** Stricter, for anything that changes state: a page on another localhost port (another dev server) must not be able to act with our cookie. */
 export function sameOrigin(req) {
   const o = req.headers.origin
   if (!o) return true
-  const host = req.headers.host || ''
+  const host = effectiveHost(req)
   if (LOCAL.test(host)) return o === `http://${host}` || o === `https://${host}`
+  try {
+    const oh = new URL(o).host
+    if (oh === host) return true
+  } catch { return false }
   return deployedOrigins().includes(o)
 }
 
