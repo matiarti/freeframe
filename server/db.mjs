@@ -205,12 +205,22 @@ function wrapAsync(store) {
 
 let tursoPromise
 
+export function tursoEnv() {
+  const url = String(
+    process.env.TURSO_DATABASE_URL || process.env.TURSO_DB_URL || '',
+  ).trim()
+  const authToken = String(
+    process.env.TURSO_AUTH_TOKEN || process.env.TURSO_DB_AUTH_TOKEN || '',
+  ).trim()
+  return { url, authToken }
+}
+
 /** Open the DB store. Returns a promise when using Turso; otherwise resolves immediately with SQLite. */
 export function openDb(file = ':memory:') {
-  const tursoUrl = String(process.env.TURSO_DATABASE_URL || '').trim()
+  const { url: tursoUrl, authToken } = tursoEnv()
   if (tursoUrl) {
     if (!tursoPromise) {
-      tursoPromise = openTursoDb(tursoUrl, String(process.env.TURSO_AUTH_TOKEN || '').trim())
+      tursoPromise = openTursoDb(tursoUrl, authToken)
     }
     return tursoPromise
   }

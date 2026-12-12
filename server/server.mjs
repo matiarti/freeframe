@@ -4,7 +4,7 @@ import { WebSocketServer } from 'ws'
 import { runTurn, resetChat, callAnthropic, chats, repairHistory, CHAT_TOOL_NAMES } from './chat.mjs'
 import { mockModel } from './mock-model.mjs'
 import { Session, sessions, closeBrowser } from './browser.mjs'
-import { openDb, MAX_PROJECT_BYTES } from './db.mjs'
+import { openDb, MAX_PROJECT_BYTES, tursoEnv } from './db.mjs'
 import { createAuth, createMockIdp } from './auth.mjs'
 import { createVault } from './vault.mjs'
 import { isCrmAdmin, LEAD_STAGES, mapLeadRow } from './crm.mjs'
@@ -145,7 +145,7 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
       // ---- public ----
       if (req.method === 'GET' && path === '/api/health') {
         const lk = (process.env.TLDRAW_LICENSE_KEY || process.env.VITE_TLDRAW_LICENSE_KEY || '').trim()
-        const persistentDb = db.driver === 'libsql' || !!(process.env.TURSO_DATABASE_URL || '').trim()
+        const persistentDb = db.driver === 'libsql' || !!tursoEnv().url
         const onVercel = process.env.VERCEL === '1'
         const storageWarning =
           onVercel && !persistentDb
