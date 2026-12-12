@@ -1,18 +1,20 @@
 {
-  "name": "paraframe-clone",
+  "name": "freeframe",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -n web,api \"vite\" \"node --env-file-if-exists=.env server/server.mjs\"",
-    "dev:mock": "concurrently -n web,api \"vite\" \"MOCK=1 node server/server.mjs\"",
-    "test": "node server/validate.test.mjs && node server/chat.test.mjs && node server/server.test.mjs",
+    "dev": "concurrently -n web,api \"vite\" \"node --watch --env-file-if-exists=.env server/server.mjs\"",
+    "dev:mock": "concurrently -n web,api \"vite\" \"MOCK=1 node --watch server/server.mjs\"",
+    "test": "node server/validate.test.mjs && tsx --import ./scripts/test-globals.ts src/foundationColor.test.ts && tsx --import ./scripts/test-globals.ts src/logoSvg.test.ts && tsx --import ./scripts/test-globals.ts src/componentFields.test.ts && tsx --import ./scripts/test-globals.ts src/foundationApply.test.ts && tsx --import ./scripts/test-globals.ts src/componentLayout.test.ts && tsx --import ./scripts/test-globals.ts src/componentKit.test.ts && tsx --import ./scripts/test-globals.ts src/componentVariants.test.ts && tsx --import ./scripts/test-globals.ts src/components.test.ts && tsx --import ./scripts/test-globals.ts src/emailTemplates.test.ts && tsx --import ./scripts/test-globals.ts src/frameExport.test.ts && tsx --import ./scripts/test-globals.ts src/emailComponentKits.test.ts && tsx --import ./scripts/test-globals.ts src/emailDocument.test.ts && tsx --import ./scripts/test-globals.ts src/emailContrast.test.ts && tsx --import ./scripts/test-globals.ts src/emailProjectMigrate.test.ts && tsx --import ./scripts/test-globals.ts src/emailMergeTags.test.ts && tsx --import ./scripts/test-globals.ts src/emailSendExport.test.ts && node scripts/email-html-snapshot.mjs && node server/chat.test.mjs && node server/server.test.mjs && node server/keys.test.mjs",
     "test:capture": "node server/capture.itest.mjs",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build",
+    "fa:install": "node scripts/install-fontawesome-pro.mjs"
   },
   "dependencies": {
     "@fluxui-dev/react": "^0.0.1-beta",
     "@tailwindcss/vite": "^4.3.5",
+    "fflate": "^0.8.4",
     "node-html-parser": "^9.0.17",
     "playwright-core": "^1.65.2",
     "react": "^19.0.0",
@@ -26,6 +28,8 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "*",
     "concurrently": "^10.1.0",
+    "happy-dom": "^21.0.4",
+    "tsx": "^4.23.15",
     "typescript": "*",
     "vite": "*",
     "vite-plugin-singlefile": "*"

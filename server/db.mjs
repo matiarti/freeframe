@@ -1,0 +1,135 @@
+// Storage: one SQLite file (node:sqlite, built into Node 22.13+/24, no native dependency).
+// Project payloads are gzipped JSON blobs: captured pages are big but compress ~10x.
+import { DatabaseSync } from 'node:sqlite'
+import { gzipSync, gunzipSync } from 'node:zlib'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const MAX_PROJECTS_PER_USER = 100
+export const MAX_PROJECT_BYTES = 60_000_000
+
+const gz = (obj) => gzipSync(Buffer.from(JSON.stringify(obj ?? null)))
+const ungz = (buf) => (buf ? JSON.parse(gunzipSync(buf).toString('utf8')) : null)
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex')
+const now = () => Date.now()
+
+export function openDb(file = ':memory:') {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true })
+  const db = new DatabaseSync(file)
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY, provider TEXT NOT NULL, provider_id TEXT NOT NULL,
+      email TEXT, name TEXT, avatar TEXT, created_at INTEGER NOT NULL, last_login INTEGER NOT NULL,
+      UNIQUE (provider, provider_id)
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS projects (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      canvas BLOB, meta BLOB, chat BLOB
+    );
+    CREATE TABLE IF NOT EXISTS user_keys (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, enc BLOB NOT NULL, last4 TEXT NOT NULL, updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS user_foundation (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      foundation BLOB, brand BLOB, updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS projects_user ON projects (user_id, updated_at DESC);
+  `)
+  const q = {
+    userByProvider: db.prepare('SELECT * FROM users WHERE provider = ? AND provider_id = ?'),
+    insertUser: db.prepare('INSERT INTO users (id, provider, provider_id, email, name, avatar, created_at, last_login) VALUES (?,?,?,?,?,?,?,?)'),
+    touchUser: db.prepare('UPDATE users SET email = ?, name = ?, avatar = ?, last_login = ? WHERE id = ?'),
+    userById: db.prepare('SELECT id, provider, email, name, avatar FROM users WHERE id = ?'),
+    insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?,?,?,?)'),
+    sessionUser: db.prepare('SELECT u.id, u.provider, u.email, u.name, u.avatar FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'),
+    delSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
+    purge: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
+    listProjects: db.prepare('SELECT id, name, rev, created_at, updated_at FROM projects WHERE user_id = ? ORDER BY updated_at DESC'),
+    countProjects: db.prepare('SELECT COUNT(*) AS n FROM projects WHERE user_id = ?'),
+    insertProject: db.prepare('INSERT INTO projects (id, user_id, name, rev, created_at, updated_at) VALUES (?,?,?,0,?,?)'),
+    getProject: db.prepare('SELECT * FROM projects WHERE id = ? AND user_id = ?'),
+    saveProject: db.prepare('UPDATE projects SET name = ?, canvas = ?, meta = ?, rev = rev + 1, updated_at = ? WHERE id = ? AND user_id = ? AND rev = ?'),
+    renameProject: db.prepare('UPDATE projects SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?'),
+    saveChat: db.prepare('UPDATE projects SET chat = ? WHERE id = ? AND user_id = ?'),
+    owns: db.prepare('SELECT 1 AS ok FROM projects WHERE id = ? AND user_id = ?'),
+    getChat: db.prepare('SELECT chat FROM projects WHERE id = ? AND user_id = ?'),
+    delProject: db.prepare('DELETE FROM projects WHERE id = ? AND user_id = ?'),
+    setKey: db.prepare('INSERT INTO user_keys (user_id, enc, last4, updated_at) VALUES (?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET enc = excluded.enc, last4 = excluded.last4, updated_at = excluded.updated_at'),
+    getKey: db.prepare('SELECT enc, last4 FROM user_keys WHERE user_id = ?'),
+    delKey: db.prepare('DELETE FROM user_keys WHERE user_id = ?'),
+    getFoundation: db.prepare('SELECT foundation, brand, updated_at FROM user_foundation WHERE user_id = ?'),
+    setFoundation: db.prepare(`
+      INSERT INTO user_foundation (user_id, foundation, brand, updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET foundation = excluded.foundation, brand = excluded.brand, updated_at = excluded.updated_at
+    `),
+  }
+
+  return {
+    raw: db,
+    close: () => db.close(),
+
+    upsertUser({ provider, providerId, email, name, avatar }) {
+      const t = now()
+      const found = q.userByProvider.get(provider, String(providerId))
+      if (found) { q.touchUser.run(email ?? null, name ?? null, avatar ?? null, t, found.id); return q.userById.get(found.id) }
+      const id = crypto.randomUUID()
+      q.insertUser.run(id, provider, String(providerId), email ?? null, name ?? null, avatar ?? null, t, t)
+      return q.userById.get(id)
+    },
+
+    createSession(userId, ttlMs = 30 * 24 * 3600 * 1000) {
+      q.purge.run(now())
+      const token = crypto.randomBytes(32).toString('base64url')
+      q.insertSession.run(sha(token), userId, now(), now() + ttlMs) // only a hash is stored: a leaked db can't be replayed
+      return token
+    },
+    userForToken: (token) => (token ? q.sessionUser.get(sha(token), now()) ?? null : null),
+    deleteSession: (token) => token && q.delSession.run(sha(token)),
+
+    listProjects: (userId) => q.listProjects.all(userId),
+    createProject(userId, name) {
+      if (q.countProjects.get(userId).n >= MAX_PROJECTS_PER_USER) return null
+      const id = crypto.randomUUID(), t = now()
+      q.insertProject.run(id, userId, String(name || 'Untitled').slice(0, 80), t, t)
+      return { id, name: String(name || 'Untitled').slice(0, 80), rev: 0 }
+    },
+    /** Owner-only: another user's id returns null exactly like a missing one. */
+    getProject(id, userId) {
+      const r = q.getProject.get(id, userId)
+      if (!r) return null
+      return { id: r.id, name: r.name, rev: r.rev, updatedAt: r.updated_at, canvas: ungz(r.canvas), meta: ungz(r.meta), chat: ungz(r.chat) }
+    },
+    /** Optimistic concurrency: the save only applies if the caller saw the current rev (two tabs can't silently overwrite each other). */
+    saveProject(id, userId, { name, canvas, meta, baseRev }) {
+      const cur = q.getProject.get(id, userId)
+      if (!cur) return { status: 404 }
+      const r = q.saveProject.run(String(name ?? cur.name).slice(0, 80), gz(canvas), gz(meta), now(), id, userId, baseRev)
+      return r.changes ? { status: 200, rev: baseRev + 1 } : { status: 409, rev: cur.rev }
+    },
+    renameProject: (id, userId, name) => q.renameProject.run(String(name).slice(0, 80) || 'Untitled', now(), id, userId).changes > 0,
+    ownsProject: (id, userId) => !!q.owns.get(id, userId),
+    getChat: (id, userId) => ungz(q.getChat.get(id, userId)?.chat),
+    saveChat: (id, userId, chat) => q.saveChat.run(chat ? gz(chat) : null, id, userId).changes > 0,
+    deleteProject: (id, userId) => q.delProject.run(id, userId).changes > 0,
+    /** Encrypted API key blob (the caller encrypts); last4 is the only part ever shown back. */
+    setUserKey: (userId, enc, last4) => { q.setKey.run(userId, enc, last4, now()) },
+    getUserKey: (userId) => { const r = q.getKey.get(userId); return r ? { enc: r.enc, last4: r.last4 } : null },
+    deleteUserKey: (userId) => q.delKey.run(userId).changes > 0,
+    getUserFoundation(userId) {
+      const r = q.getFoundation.get(userId)
+      if (!r) return null
+      return { foundation: ungz(r.foundation), brand: ungz(r.brand), updatedAt: r.updated_at }
+    },
+    setUserFoundation(userId, { foundation, brand }) {
+      q.setFoundation.run(userId, gz(foundation ?? null), gz(brand ?? null), now())
+    },
+  }
+}

@@ -24,6 +24,55 @@ export function flattenPage(opts) {
   }
   const firstFamily = (f) => (f || '').split(',')[0].replace(/["']/g, '').trim()
 
+  // ---- assets: images and icons are referenced by a short id instead of being described (or pasted) ----
+  const assets = new Map()
+  const hashId = (str) => { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) } return (h >>> 0).toString(36).padStart(5, '0').slice(-5) }
+  const cleanName = (t) => String(t || '').replace(/[^\p{L}\p{N} _.-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 24)
+  const FAMILIES = [[/lucide/, 'lucide'], [/feather/, 'feather'], [/heroicon|\bhi-/, 'heroicons'], [/fa-|fontawesome|svg-inline--fa/, 'fontawesome'], [/\bbi-|bootstrap-icon/, 'bootstrap-icons'],
+    [/tabler/, 'tabler'], [/\bmdi|material-|md-icon/, 'material'], [/\bph-|phosphor/, 'phosphor'], [/\bri-|remix/, 'remix'], [/iconoir/, 'iconoir'], [/carbon/, 'carbon'], [/radix/, 'radix']]
+  const iconFamily = (el) => {
+    const cls = [el.getAttribute('class'), el.parentElement && el.parentElement.getAttribute('class'), el.getAttribute('data-lucide') ? 'lucide' : '', el.getAttribute('data-slot') === 'icon' ? 'heroicons' : ''].join(' ').toLowerCase()
+    for (const [re, n] of FAMILIES) if (re.test(cls)) return n
+    return ''
+  }
+  const iconStyle = (el) => {
+    const vb = (el.getAttribute('viewBox') || '').replace(/,/g, ' ').trim().split(/\s+/).join(' ')
+    const stroked = (el.getAttribute('stroke') || '') === 'currentColor' || !!el.querySelector('[stroke="currentColor"]')
+    const sw = el.getAttribute('stroke-width') || (el.querySelector('[stroke-width]') || { getAttribute: () => '' }).getAttribute('stroke-width')
+    const cap = el.getAttribute('stroke-linecap') || (el.querySelector('[stroke-linecap]') || { getAttribute: () => '' }).getAttribute('stroke-linecap')
+    return [vb ? vb.replace(/^0 0 /, '') + ' grid' : '', stroked ? 'stroke' + (sw ? ' ' + sw : '') + (cap ? ' ' + cap + ' caps' : '') : 'filled'].filter(Boolean).join(', ')
+  }
+  const iconName = (el, fam) => {
+    const t = el.querySelector('title')
+    const named = el.getAttribute('aria-label') || (t && t.textContent) || el.getAttribute('data-lucide') || el.getAttribute('data-icon') || el.getAttribute('name')
+    if (named) return cleanName(named)
+    const cls = [el.getAttribute('class'), el.parentElement && el.parentElement.getAttribute('class')].join(' ')
+    const m = fam && new RegExp('(?:' + fam.replace('-icons', '') + '|fa|bi|ti|ph|ri|mdi)[-_]([a-z0-9-]+)', 'i').exec(cls)
+    if (m && !/^(icon|svg|inline|fw|lg|sm|xs)$/i.test(m[1])) return cleanName(m[1])
+    const host = el.closest('a,button,li,label,[role=menuitem],[role=tab]') || el.parentElement
+    return cleanName(host ? host.textContent : '')
+  }
+  const svgMarkup = (el) => {
+    const c = el.cloneNode(true)
+    c.querySelectorAll('use').forEach((u) => {
+      const ref = (u.getAttribute('href') || u.getAttribute('xlink:href') || '')
+      const t = ref.startsWith('#') ? document.getElementById(ref.slice(1)) : null
+      if (!t) return
+      if (!c.getAttribute('viewBox') && t.getAttribute('viewBox')) c.setAttribute('viewBox', t.getAttribute('viewBox'))
+      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g'); g.innerHTML = t.innerHTML; u.replaceWith(g)
+    })
+    const r = el.getBoundingClientRect()
+    if (!c.getAttribute('viewBox')) c.setAttribute('viewBox', '0 0 ' + Math.round(r.width) + ' ' + Math.round(r.height))
+    c.setAttribute('width', '1em'); c.setAttribute('height', '1em'); c.removeAttribute('class'); c.removeAttribute('style'); c.setAttribute('aria-hidden', 'true')
+    return c.outerHTML.replace(/\s+/g, ' ')
+  }
+  const addAsset = (kind, key, data) => {
+    const id = hashId(kind + key)
+    if (!assets.has(id)) { if (assets.size >= 80) return null; assets.set(id, { id, kind, ...data }) }
+    return id
+  }
+  const famCount = {}, styleCount = {}
+
   function styleOf(el, cs, pcs, rect) {
     const out = []
     const add = (k, v) => { if (v !== undefined && v !== null && v !== '') out.push(k + ':' + v) }
@@ -48,7 +97,9 @@ export function flattenPage(opts) {
     if (['absolute', 'fixed', 'sticky'].includes(cs.position)) add('position', cs.position)
 
     const bg = toHex(cs.backgroundColor)
-    const bgImg = cs.backgroundImage !== 'none' ? (cs.backgroundImage.includes('gradient') ? cs.backgroundImage.replace(/rgba?\([^)]+\)/g, (m) => toHex(m) || 'transparent') : 'url(img)') : null
+    const bgUrl = /url\(["']?([^"')]+)["']?\)/.exec(cs.backgroundImage)
+    const bgId = !cs.backgroundImage.includes('gradient') && bgUrl && rect.width >= 8 && rect.height >= 8 ? addAsset('img', bgUrl[1], { url: bgUrl[1], w: Math.round(rect.width), h: Math.round(rect.height), name: '' }) : null
+    const bgImg = cs.backgroundImage !== 'none' ? (cs.backgroundImage.includes('gradient') ? cs.backgroundImage.replace(/rgba?\([^)]+\)/g, (m) => toHex(m) || 'transparent') : bgId ? `url({{a:${bgId}}})` : 'url(img)') : null
     const bw = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth]
     const hasBorder = bw.some((w) => parseFloat(w) > 0) && cs.borderTopStyle !== 'none'
     const shadow = cs.boxShadow !== 'none' ? cs.boxShadow.replace(/rgba?\([^)]+\)/g, (m) => toHex(m) || 'transparent') : null
@@ -93,6 +144,51 @@ export function flattenPage(opts) {
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
   const attr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
 
+  // ---- theme: what the page itself uses most ----
+  const T = { bg: new Map(), text: new Map(), font: new Map(), size: new Map(), radius: new Map(), border: new Map(), btn: new Map(), btnText: new Map(), link: new Map(), heading: '' }
+  const bump = (m, k, n = 1) => { if (k) m.set(k, (m.get(k) || 0) + n) }
+  const opaque = (c) => { const h = toHex(c); return h && h.length === 7 ? h : h && h.length === 9 && parseInt(h.slice(7), 16) >= 230 ? h.slice(0, 7) : null }
+  const hsl = (hex) => { const n = parseInt(hex.slice(1), 16), r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn; return { l, s: d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1)) } }
+  const vivid = (hex) => { const { l, s } = hsl(hex); return s >= 0.45 && l > 0.25 && l < 0.82 }
+  const lum = (hex) => { const n = parseInt(hex.slice(1), 16); const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }; return 0.2126 * f(n >> 16) + 0.7152 * f((n >> 8) & 255) + 0.0722 * f(n & 255) }
+  const top = (m, ok = () => true) => { let best = null, bn = 0; for (const [k, v] of m) if (v > bn && ok(k)) { best = k; bn = v } return best }
+  function collect(el, cs, rect, tag) {
+    const area = rect.width * rect.height
+    const bg = opaque(cs.backgroundColor)
+    if (bg && area > 400 && tag !== 'body' && tag !== 'html') bump(T.bg, bg, area)
+    const own = Array.from(el.childNodes).reduce((n, c) => n + (c.nodeType === 3 ? c.textContent.trim().length : 0), 0)
+    if (own) {
+      bump(T.text, opaque(cs.color), own); bump(T.font, cs.fontFamily, own); bump(T.size, Math.round(parseFloat(cs.fontSize)), own)
+      if (!T.heading && /^h[1-3]$/.test(tag)) T.heading = cs.fontFamily
+      if (tag === 'a') bump(T.link, opaque(cs.color), own)
+    }
+    if (area >= 576 && rect.width >= 24 && rect.height >= 24) {
+      const r = parseFloat(cs.borderTopLeftRadius); if (r >= 0 && r < 200) bump(T.radius, Math.round(r))
+    }
+    if (parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none') bump(T.border, opaque(cs.borderTopColor))
+    if (bg && area > 300 && (tag === 'button' || el.getAttribute('role') === 'button' || /\b(btn|button)\b/i.test(el.getAttribute('class') || '')) && vivid(bg)) { bump(T.btn, bg); bump(T.btnText, opaque(cs.color) + '|' + bg) }
+  }
+  const mixHex = (a, b, t) => { const p = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; const A = p(a), B = p(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, '0')).join('') }
+  const stack = (f) => f.split(',').slice(0, 3).map((x) => x.trim()).join(', ')
+  function themeOf(rootBgHex) {
+    const bg = rootBgHex && rootBgHex.length >= 7 ? rootBgHex.slice(0, 7) : '#ffffff'
+    const surfaceCand = top(T.bg, (c) => c !== bg && !vivid(c))
+    const text = top(T.text, (c) => Math.abs(lum(c) - lum(bg)) > 0.35) || (lum(bg) > 0.5 ? '#111111' : '#f5f5f5')
+    const muted = top(T.text, (c) => c !== text && Math.abs(lum(c) - lum(bg)) > 0.08 && !vivid(c)) || mixHex(text, bg, 0.45)
+    const btn = top(T.btn)
+    const primary = btn || top(T.bg, vivid) || top(T.link, vivid) || top(T.text, vivid) || '#5b4cf0'
+    const onPrimary = (btn && [...T.btnText.keys()].map((k) => k.split('|')).find((k) => k[1] === btn && k[0] !== 'null')?.[0]) || (lum(primary) > 0.45 ? '#111111' : '#ffffff')
+    const border = top(T.border, (c) => !vivid(c)) || mixHex(bg, text, 0.12)
+    const radius = T.radius.size ? Math.min(32, top(T.radius, (r) => r < 200) ?? 0) : 12
+    const body = top(T.font)
+    const size = top(T.size, (n) => n >= 11 && n <= 24)
+    return {
+      colorBg: bg, colorSurface: surfaceCand || (lum(bg) > 0.9 ? '#ffffff' : mixHex(bg, lum(bg) > 0.5 ? '#ffffff' : '#000000', 0.06)),
+      colorText: text, colorMuted: muted, colorPrimary: primary, colorPrimaryText: onPrimary, colorBorder: border,
+      radius, ...(body ? { fontBody: stack(body), fontHeading: stack(T.heading || body) } : {}), ...(size ? { baseSize: Math.max(12, Math.min(22, size)) } : {}),
+    }
+  }
+
   let count = 0
   function build(el, pcs) {
     if (SKIP.has(el.tagName.toUpperCase()) || count > 6000) return null
@@ -102,10 +198,31 @@ export function flattenPage(opts) {
     const tag = el.tagName.toLowerCase()
     const node = { tag, style: styleOf(el, cs, pcs, rect), attrs: [], children: [], text: '' }
     count++
+    collect(el, cs, rect, tag)
 
     if (tag === 'a' && el.getAttribute('href')) node.attrs.push(['href', el.getAttribute('href').slice(0, 80)])
-    if (tag === 'img') { node.attrs.push(['alt', (el.getAttribute('alt') || '').slice(0, 60)]); return node }
-    if (['svg', 'video', 'canvas', 'picture', 'iframe'].includes(tag)) { node.tag = tag === 'svg' ? 'svg' : tag; return node }
+    if (tag === 'img') {
+      const src = el.currentSrc || el.src
+      const id = src && rect.width >= 8 && rect.height >= 8 ? addAsset('img', src, { url: src, w: Math.round(rect.width), h: Math.round(rect.height), name: cleanName(el.getAttribute('alt')) }) : null
+      if (id) node.attrs.push(['data-a', id])
+      node.attrs.push(['alt', (el.getAttribute('alt') || '').slice(0, 60)])
+      return node
+    }
+    if (tag === 'svg') {
+      const fam = iconFamily(el)
+      const markup = rect.width >= 4 && rect.height >= 4 ? svgMarkup(el) : ''
+      if (markup && markup.length <= 6000 && !/<script|<foreignObject|\son\w+\s*=|javascript:/i.test(markup)) {
+        const name = iconName(el, fam)
+        const st = iconStyle(el)
+        const id = addAsset('svg', markup, { markup, w: Math.round(rect.width), h: Math.round(rect.height), name, family: fam, style: st })
+        if (id) {
+          node.attrs.push(['data-a', id]); if (name) node.attrs.push(['data-name', name]); node.attrs.push(['data-size', String(Math.round(Math.max(rect.width, rect.height)))])
+          if (rect.width <= 48) { const k = fam || 'unknown'; famCount[k] = (famCount[k] || 0) + 1; styleCount[st] = (styleCount[st] || 0) + 1 }
+        }
+      }
+      return node
+    }
+    if (['video', 'canvas', 'picture', 'iframe'].includes(tag)) { node.tag = tag; return node }
     if (['input', 'textarea', 'select'].includes(tag)) {
       for (const a of ['type', 'placeholder']) if (el.getAttribute(a)) node.attrs.push([a, el.getAttribute(a).slice(0, 60)])
       if (el.value && tag !== 'select') node.attrs.push(['value', String(el.value).slice(0, 60)])
@@ -149,7 +266,10 @@ export function flattenPage(opts) {
 
   let maxDepth = 40, html = ser(shell, 0, maxDepth)
   while (html.length > CHAR_BUDGET && maxDepth > 3) { maxDepth -= maxDepth > 12 ? 4 : 1; html = ser(shell, 0, maxDepth) }
-  return { html, nodes: count, maxDepth, truncated: maxDepth < 40 }
+  const topKey = (m) => Object.entries(m).sort((a, b) => b[1] - a[1])[0]?.[0] || ''
+  const fam = topKey(famCount), sty = topKey(styleCount)
+  const iconSummary = assets.size && Object.keys(famCount).length ? `${fam && fam !== 'unknown' ? fam : 'unidentified family'}${sty ? ', ' + sty : ''}` : ''
+  return { html, nodes: count, maxDepth, truncated: maxDepth < 40, assets: [...assets.values()], iconFamily: iconSummary, theme: themeOf(rootBg) }
 }
 
 // Chrome's MHTML export only sees <style> text. CSS-in-JS (insertRule) and adoptedStyleSheets live in the CSSOM, so add temporary

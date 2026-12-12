@@ -9,7 +9,7 @@ const LOGO = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><ci
 const APP = `<!doctype html><html><head><title>Acme Dashboard</title>
 <link rel="stylesheet" href="/app.css"><style id="speedy"></style>
 <style>.hero{background:linear-gradient(90deg,#4f46e5,#9333ea);color:#fff;padding:32px;border-radius:16px}</style></head>
-<body><header class="top"><img src="/logo.svg" alt="Acme" width="40" height="40"><nav><a href="/app">Overview</a> <a href="/x">Reports</a></nav></header>
+<body><header class="top"><img src="/logo.svg" alt="Acme" width="40" height="40"><nav><a href="/app"><svg class="lucide lucide-house" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Overview</a> <a href="/x"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>Reports</a></nav><img id="me" src="/photo.png" alt="Dana" width="64" height="64"></header>
 <main><section class="hero"><h1>Welcome back, Dana</h1><p>Revenue is up 12% this week.</p><button class="cta">New report</button></section>
 <div class="grid"><div class="card"><h3>Revenue</h3><p class="big">$48,210</p></div><div class="card"><h3>Users</h3><p class="big">1,204</p></div><div class="card"><h3>Churn</h3><p class="big">2.1%</p></div></div>
 <p id="late" class="late">Styled via insertRule</p></main>
@@ -28,6 +28,7 @@ const server = http.createServer((req, res) => {
   if (req.url === '/login') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<form method=post action=/login><input name=u placeholder=user><button>Log in</button></form>') }
   if (req.url === '/app.css') { res.writeHead(200, { 'content-type': 'text/css' }); return res.end(CSS) }
   if (req.url === '/logo.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml' }); return res.end(LOGO) }
+  if (req.url === '/photo.png') { if (!authed) { res.writeHead(401); return res.end() } res.writeHead(200, { 'content-type': 'image/png' }); return res.end(PNG) }
   if (req.url === '/bg.png') { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(PNG) }
   if (req.url === '/app') { if (!authed) { res.writeHead(401); return res.end('Please log in') } res.writeHead(200, { 'content-type': 'text/html' }); return res.end(APP) }
   res.writeHead(404); res.end('nope')
@@ -48,6 +49,24 @@ try {
   const cap = await s.capture('view')
 
   assert.equal(cap.kind, 'html', 'faithful html capture (not the screenshot fallback)')
+  // --- reusable assets: icons keep their real vectors (named, with family), the logged-in photo is fetched with the session cookie
+  const icons = cap.assets.filter((a) => a.kind === 'svg')
+  assert.equal(icons.length, 2, 'both icons found')
+  const home = icons.find((a) => a.name === 'house')
+  assert.ok(home && home.family === 'lucide' && /<path/.test(home.markup) && /width="1em"/.test(home.markup), 'named from its class, family detected, markup kept')
+  assert.ok(icons.some((a) => a.name === 'Reports'), 'unlabelled icon is named after its link text')
+  const photo = cap.assets.find((a) => a.kind === 'img' && a.name === 'Dana')
+  assert.ok(photo && /^data:image\//.test(photo.uri), 'authenticated image downloaded as a data URI')
+  assert.match(cap.digest, new RegExp(`<img data-a="${photo.id}"`))
+  assert.match(cap.digest, new RegExp(`<svg data-a="${home.id}" data-name="house"`))
+  assert.match(cap.digest, /^<!-- assets: \d+ images, 2 icons \(icon style: lucide/, 'digest starts with an asset summary')
+  assert.ok(cap.assets.every((a) => JSON.stringify(a).length < 14_000), 'assets stay small')
+  assert.match(cap.shot, /^data:image\/jpeg;base64,/, 'reference screenshot')
+  assert.ok(cap.shot.length < 120_000, 'reference screenshot is small')
+  assert.match(cap.theme.colorBg, /^#[0-9a-f]{6}$/); assert.match(cap.theme.colorPrimary, /^#[0-9a-f]{6}$/)
+  assert.equal(cap.theme.radius, 12, 'radius is the one the page uses most')
+  assert.match(cap.theme.fontBody, /Georgia/)
+  console.log('theme', JSON.stringify(cap.theme))
   assert.match(cap.html, /Welcome back, Dana/, 'logged-in content captured')
   assert.ok(!/<script/i.test(cap.html), 'scripts stripped')
   assert.ok(/data:image\/svg\+xml;base64/.test(cap.html), 'logo inlined as data URI')
@@ -62,7 +81,7 @@ try {
   assert.ok(/border-radius:/.test(cap.digest) && /box-shadow:/.test(cap.digest), 'digest keeps radius and shadow')
   assert.ok(/repeat\(3,/.test(cap.digest), 'grid columns compacted')
   assert.ok(!/<style|class=|<script/.test(cap.digest), 'digest has no stylesheets or classes')
-  assert.equal((/^<body style="([^"]*)"/.exec(cap.digest)[1].match(/(^|;)width:/g) || []).length, 1, 'no duplicate width on body')
+  assert.equal((/<body style="([^"]*)"/.exec(cap.digest)[1].match(/(^|;)width:/g) || []).length, 1, 'no duplicate width on body')
   assert.ok(cap.digest.length < cap.html.length, `digest is smaller than the page (${cap.digest.length} vs ${cap.html.length})`)
 
   const full = await s.capture('image')

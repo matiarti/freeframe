@@ -5,10 +5,12 @@ import { ArrowLeftIcon, ArrowPathIcon, ArrowRightIcon, CameraIcon } from '@fluxu
 import { attachImage, capture, ensureConn, send, useBrowserState, viewportOf } from './browserClient'
 import { focusShapes, nextKey } from './canvas'
 import { harvestLogos } from './logos'
+import { assetStore } from './assets'
+import { tokenStore } from './tokens'
 
 declare module 'tldraw' {
   interface TLGlobalShapePropsMap {
-    'browser-frame': { w: number; h: number; fid: string }
+    'browser-frame': { w: number; h: number; fid: string; url?: string }
   }
 }
 export type BrowserShape = TLShape<'browser-frame'>
@@ -26,6 +28,9 @@ function BrowserView({ shape }: { shape: BrowserShape }) {
   const [address, setAddress] = useState('')
   const [mode, setMode] = useState<'view' | 'full' | 'image'>('view')
   const [note, setNote] = useState('')
+  // what a capture does with the Foundation: keep it (restyle the page later) or take the page's own colors, fonts and radius
+  const [theme, setThemeState] = useState<'keep' | 'page'>(() => { try { return localStorage.getItem('pf:capture-theme') === 'page' ? 'page' : 'keep' } catch { return 'keep' } })
+  const setTheme = (v: 'keep' | 'page') => { setThemeState(v); try { localStorage.setItem('pf:capture-theme', v) } catch { /* private mode */ } }
   const sizeKey = Object.entries(SIZES).find(([, [pw, ph]]) => pw === sw && ph === sh)?.[0] ?? 'custom'
   const setSize = (k: string) => {
     const dims = SIZES[k]
@@ -36,7 +41,13 @@ function BrowserView({ shape }: { shape: BrowserShape }) {
   const lastSize = useRef({ w: sw, h: sh })
 
   // connect once per shape (the connection outlives this component, see browserClient)
-  useEffect(() => { ensureConn(shape.id, fid, sw, sh) }, [shape.id])
+  useEffect(() => { ensureConn(shape.id, fid, sw, sh, false, shape.props.url) }, [shape.id])
+  // remember the page so reopening the project restores it (debounced; only real http(s) pages)
+  useEffect(() => {
+    if (!/^https?:/i.test(state.url) || state.url === shape.props.url) return
+    const t = setTimeout(() => editor.updateShape({ id: shape.id, type: 'browser-frame', props: { url: state.url } }), 1200)
+    return () => clearTimeout(t)
+  }, [state.url])
   useEffect(() => { attachImage(shape.id, imgRef.current); return () => attachImage(shape.id, null) }, [shape.id, state.hasFrame])
   useEffect(() => { if (state.url && document.activeElement?.tagName !== 'INPUT') setAddress(state.url) }, [state.url])
 
@@ -75,11 +86,15 @@ function BrowserView({ shape }: { shape: BrowserShape }) {
       const id = createShapeId()
       editor.createShape({
         id, type: 'html-frame', x: shape.x + w + 60, y: shape.y,
-        props: { w: cap.w, h: Math.min(cap.h, 6000), title: cap.title || cap.url, html: cap.html, digest: cap.digest, raw: true, fid: nextKey(editor, 'f'), loading: false },
+        props: { w: cap.w, h: Math.min(cap.h, 6000), title: cap.title || cap.url, html: cap.html, digest: cap.digest, raw: true, fid: nextKey(editor, 'f'), loading: false, ...(cap.shot ? { shot: cap.shot } : {}) },
       } as any)
       editor.select(id)
       focusShapes(editor, [id])
-      if (cap.note) setNote(cap.note)
+      assetStore.add(cap.assets)
+      const bits: string[] = []
+      if (cap.assets?.length) bits.push(`${cap.assets.filter((a: any) => a.kind === 'svg').length} icons, ${cap.assets.filter((a: any) => a.kind === 'img').length} images saved`)
+      if (theme === 'page' && cap.theme) { tokenStore.set(cap.theme); bits.push('Foundation set from this page (Reset in the Foundation panel to undo)') }
+      setNote([cap.note, ...bits].filter(Boolean).join(' · '))
       if (cap.kind === 'html') harvestLogos(cap.html, cap.title || cap.url)
     } catch (e: any) { setNote(e.message) }
   }
@@ -120,6 +135,12 @@ function BrowserView({ shape }: { shape: BrowserShape }) {
               <Select.Option value="image">Screenshot</Select.Option>
             </Select>
           </div>
+          <div className="w-40 shrink-0">
+            <Select size="sm" value={theme} onValueChange={(v) => setTheme(v as 'keep' | 'page')} aria-label="Capture theme">
+              <Select.Option value="keep">Keep my theme</Select.Option>
+              <Select.Option value="page">Use page theme</Select.Option>
+            </Select>
+          </div>
           <Button size="sm" variant="primary" icon={CameraIcon} loading={state.capturing} disabled={state.status !== 'live'} onClick={doCapture}>Capture</Button>
         </div>
       </div>
@@ -155,18 +176,18 @@ function BrowserView({ shape }: { shape: BrowserShape }) {
         {state.hasFrame ? (
           <img ref={imgRef} alt="" draggable={false} className="block h-full w-full select-none" style={{ pointerEvents: 'none' }} />
         ) : state.status === 'error' || state.status === 'closed' ? (
-          <div className="p-6"><Callout variant="danger" heading="Browser unavailable" text={state.error || 'Disconnected'} actions={<Button size="sm" onClick={() => ensureConn(shape.id, fid, sw, sh, true)}>Reconnect</Button>} /></div>
+          <div className="p-6"><Callout variant="danger" heading="Browser unavailable" text={state.error || 'Disconnected'} actions={<Button size="sm" onClick={() => ensureConn(shape.id, fid, sw, sh, true, shape.props.url)}>Reconnect</Button>} /></div>
         ) : (
           <Skeleton.Group animate="shimmer" className="space-y-4 p-8"><Skeleton.Line size="lg" className="w-1/3" /><Skeleton className="h-10 w-2/3" /><Skeleton className="h-40 w-full" /></Skeleton.Group>
         )}
         {state.hasFrame && state.status !== 'live' && (
-          <div className="absolute inset-0 flex items-center justify-center bg-white/70"><Button onClick={() => ensureConn(shape.id, fid, sw, sh, true)}>Disconnected · Reconnect</Button></div>
+          <div className="absolute inset-0 flex items-center justify-center bg-white/70"><Button onClick={() => ensureConn(shape.id, fid, sw, sh, true, shape.props.url)}>Disconnected · Reconnect</Button></div>
         )}
         {state.status === 'live' && !editing && (
           <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-zinc-900/80 px-3 py-1"><Text size="sm" className="!text-white">Double-click to interact · Esc to leave</Text></div>
         )}
         {(note || state.error) && state.status === 'live' && (
-          <div className="absolute inset-x-3 top-3"><Callout variant="warning" text={note || state.error} /></div>
+          <div className="absolute inset-x-3 top-3"><Callout variant={note ? 'default' : 'warning'} text={note || state.error} /></div>
         )}
       </div>
     </HTMLContainer>
@@ -175,8 +196,8 @@ function BrowserView({ shape }: { shape: BrowserShape }) {
 
 export class BrowserShapeUtil extends BaseBoxShapeUtil<BrowserShape> {
   static override type = 'browser-frame' as const
-  static override props: RecordProps<BrowserShape> = { w: T.number, h: T.number, fid: T.string }
-  getDefaultProps(): BrowserShape['props'] { return { w: 1920, h: 1080 + TOOLBAR_H, fid: 'b1' } }
+  static override props: RecordProps<BrowserShape> = { w: T.number, h: T.number, fid: T.string, url: T.string.optional() }
+  getDefaultProps(): BrowserShape['props'] { return { w: 1920, h: 1080 + TOOLBAR_H, fid: 'b1', url: '' } }
   override canEdit() { return true }
   component(shape: BrowserShape) { return <BrowserView shape={shape} /> }
   override getIndicatorPath(shape: BrowserShape) { const p = new Path2D(); p.rect(0, 0, shape.props.w, shape.props.h); return p }

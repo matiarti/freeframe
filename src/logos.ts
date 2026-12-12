@@ -1,6 +1,19 @@
 import { useSyncExternalStore } from 'react'
+import { decodeSvgDataUri, sanitizeSvgMarkup } from './logoSvg.ts'
+export { decodeSvgDataUri, sanitizeSvgMarkup } from './logoSvg.ts'
 
-export type Logo = { id: string; kind: 'svg' | 'raster'; dataUri: string; w: number; h: number; label: string; score: number }
+export type Logo = {
+  id: string
+  kind: 'svg' | 'raster'
+  dataUri: string
+  w: number
+  h: number
+  label: string
+  score: number
+  markup?: string
+  darkDataUri?: string
+  darkMarkup?: string
+}
 
 const MAX_BYTES = 400_000
 const POS = /logo|brand|wordmark|logotype|logomark/i
@@ -39,7 +52,7 @@ function freezeStyles(src: Element, dst: Element) {
   })
 }
 
-function svgToDataUri(svg: SVGSVGElement): { uri: string; w: number; h: number } | null {
+function svgToDataUri(svg: SVGSVGElement): { uri: string; w: number; h: number; markup: string } | null {
   const rect = svg.getBoundingClientRect()
   if (rect.width < 4 || rect.height < 4) return null
   const clone = svg.cloneNode(true) as SVGSVGElement
@@ -65,7 +78,7 @@ function svgToDataUri(svg: SVGSVGElement): { uri: string; w: number; h: number }
   clone.removeAttribute('class'); clone.removeAttribute('style')
   const text = new XMLSerializer().serializeToString(clone)
   if (text.length > MAX_BYTES) return null
-  return { uri: 'data:image/svg+xml;base64,' + b64(text), w, h }
+  return { uri: 'data:image/svg+xml;base64,' + b64(text), w, h, markup: text }
 }
 
 function normaliseDataUri(uri: string): { uri: string; kind: 'svg' | 'raster' } | null {
@@ -77,7 +90,7 @@ function normaliseDataUri(uri: string): { uri: string; kind: 'svg' | 'raster' } 
 
 // ---------- scoring ----------
 
-type Cand = { el: Element; uri: string; kind: 'svg' | 'raster'; w: number; h: number; label: string }
+type Cand = { el: Element; uri: string; kind: 'svg' | 'raster'; w: number; h: number; label: string; markup?: string }
 
 function score(c: Cand): number {
   const el = c.el
@@ -121,7 +134,7 @@ export async function extractLogos(html: string): Promise<Logo[]> {
       if (svg.closest('svg') !== svg) continue // nested svgs belong to their parent
       if (svg.closest('defs, symbol')) continue
       const r = svgToDataUri(svg as SVGSVGElement)
-      if (r) cands.push({ el: svg, uri: r.uri, kind: 'svg', w: r.w, h: r.h, label: labelOf(svg) })
+      if (r) cands.push({ el: svg, uri: r.uri, kind: 'svg', w: r.w, h: r.h, label: labelOf(svg), markup: r.markup })
     }
     for (const img of doc.querySelectorAll('img')) {
       const n = normaliseDataUri(img.currentSrc || img.getAttribute('src') || '')
@@ -141,7 +154,7 @@ export async function extractLogos(html: string): Promise<Logo[]> {
     for (const c of cands) {
       const sc = score(c)
       const prev = best.get(c.uri)
-      if (!prev || sc > prev.score) best.set(c.uri, { id: String(best.size + 1), kind: c.kind, dataUri: c.uri, w: c.w, h: c.h, label: c.label, score: sc })
+      if (!prev || sc > prev.score) best.set(c.uri, { id: String(best.size + 1), kind: c.kind, dataUri: c.uri, w: c.w, h: c.h, label: c.label, score: sc, ...(c.markup ? { markup: c.markup } : {}) })
     }
     let list = [...best.values()].filter((l) => l.score >= 3)
 
@@ -160,6 +173,30 @@ export async function extractLogos(html: string): Promise<Logo[]> {
 
 // ---------- the brand store: the logo generated frames use ----------
 
+const DATA_URI_RE = /^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,/i
+
+function cleanLogo(raw: Logo): Logo {
+  const markup = raw.kind === 'svg' && raw.markup ? sanitizeSvgMarkup(raw.markup) : raw.kind === 'svg' ? decodeSvgDataUri(raw.dataUri) : null
+  return { ...raw, ...(markup ? { markup } : {}) }
+}
+
+async function logoFromFile(file: File): Promise<{ kind: 'svg' | 'raster'; dataUri: string; markup?: string; w: number; h: number } | string> {
+  if (!/^image\/(png|jpe?g|webp|svg\+xml)$/.test(file.type)) return 'Use a PNG, JPG, WebP or SVG file.'
+  if (file.size > MAX_BYTES) return 'That file is over 400 KB. Use a smaller logo.'
+  const isSvg = file.type === 'image/svg+xml'
+  const uri = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsDataURL(file) })
+  const markup = isSvg ? sanitizeSvgMarkup(await file.text()) : null
+  const dataUri = isSvg && markup ? 'data:image/svg+xml;base64,' + b64(markup) : uri
+  if (!DATA_URI_RE.test(dataUri)) return 'Could not read that image.'
+  const dims = await new Promise<{ w: number; h: number }>((res) => {
+    const i = new Image()
+    i.onload = () => res({ w: i.naturalWidth || 120, h: i.naturalHeight || 40 })
+    i.onerror = () => res({ w: 120, h: 40 })
+    i.src = dataUri
+  })
+  return { kind: isSvg ? 'svg' : 'raster', dataUri, w: dims.w, h: dims.h, ...(markup ? { markup } : {}) }
+}
+
 type Brand = { logo: Logo | null; candidates: Logo[]; auto: boolean; source: string }
 let state: Brand = { logo: null, candidates: [], auto: false, source: '' }
 const listeners = new Set<() => void>()
@@ -174,13 +211,58 @@ export const brandStore = {
     set(state.logo && !state.auto ? { candidates: list, source } : { candidates: list, logo: list[0], auto: true, source })
   },
   choose(logo: Logo) { set({ logo, auto: false }) },
+  /** What gets saved with a project (candidates are transient: they come from the last capture). */
+  snapshot: () => (state.logo ? { logo: state.logo, auto: state.auto, source: state.source } : null),
+  hydrate(v: { logo: Logo; auto: boolean; source: string } | null) {
+    const logo = v?.logo && typeof v.logo.dataUri === 'string' && /^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,/i.test(v.logo.dataUri) ? cleanLogo(v.logo) : null
+    const darkOk = logo?.darkDataUri && /^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,/i.test(logo.darkDataUri)
+    const hydrated = logo
+      ? {
+          ...logo,
+          ...(darkOk ? {} : { darkDataUri: undefined, darkMarkup: undefined }),
+          ...(darkOk && /^data:image\/svg\+xml/i.test(logo.darkDataUri!)
+            ? { darkMarkup: logo.darkMarkup ? sanitizeSvgMarkup(logo.darkMarkup) ?? undefined : decodeSvgDataUri(logo.darkDataUri!) ?? undefined }
+            : { darkMarkup: undefined }),
+        }
+      : null
+    set(hydrated ? { logo: hydrated, auto: !!v!.auto, source: String(v!.source || ''), candidates: [] } : { logo: null, auto: false, source: '', candidates: [] })
+  },
   clear() { set({ logo: null, auto: false }) },
+  clearDark() {
+    if (!state.logo?.darkDataUri) return
+    const { darkDataUri: _a, darkMarkup: _b, ...logo } = state.logo
+    set({ logo: logo as Logo, auto: false })
+  },
   async upload(file: File): Promise<string | null> {
-    if (!/^image\/(png|jpe?g|webp|svg\+xml)$/.test(file.type)) return 'Use a PNG, JPG, WebP or SVG file.'
-    if (file.size > MAX_BYTES) return 'That file is over 400 KB. Use a smaller logo.'
-    const uri = await new Promise<string>((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsDataURL(file) })
-    const dims = await new Promise<{ w: number; h: number }>((res) => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth || 120, h: i.naturalHeight || 40 }); i.onerror = () => res({ w: 120, h: 40 }); i.src = uri })
-    set({ logo: { id: 'upload', kind: file.type === 'image/svg+xml' ? 'svg' : 'raster', dataUri: uri, w: dims.w, h: dims.h, label: file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Logo', score: 10 }, auto: false })
+    const built = await logoFromFile(file)
+    if (typeof built === 'string') return built
+    set({
+      logo: {
+        id: 'upload',
+        kind: built.kind,
+        dataUri: built.dataUri,
+        w: built.w,
+        h: built.h,
+        label: file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Logo',
+        score: 10,
+        ...(built.markup ? { markup: built.markup } : {}),
+      },
+      auto: false,
+    })
+    return null
+  },
+  async uploadDark(file: File): Promise<string | null> {
+    if (!state.logo) return 'Upload a main logo first.'
+    const built = await logoFromFile(file)
+    if (typeof built === 'string') return built
+    set({
+      logo: {
+        ...state.logo,
+        darkDataUri: built.dataUri,
+        ...(built.markup ? { darkMarkup: built.markup } : { darkMarkup: undefined }),
+      },
+      auto: false,
+    })
     return null
   },
 }
@@ -188,11 +270,48 @@ export const useBrand = () => useSyncExternalStore(brandStore.subscribe, brandSt
 
 const PLACEHOLDER = 'data:image/svg+xml;base64,' + b64('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="32"><rect width="120" height="32" rx="6" fill="#c9c9d1"/></svg>')
 
+export type LogoRenderOpts = { appearance: 'light' | 'dark' }
+
+export function logoRenderUri(logo: Pick<Logo, 'dataUri' | 'darkDataUri'>, appearance: 'light' | 'dark'): string {
+  if (appearance === 'dark' && logo.darkDataUri) return logo.darkDataUri
+  return logo.dataUri
+}
+
+const LOGO_PLACEHOLDER = '{{logo}}'
+
+function parseBodyFragment(html: string) {
+  const doc = new DOMParser().parseFromString('<!doctype html><body>' + html + '</body>', 'text/html')
+  return doc.body
+}
+
 /** Swap the {{logo}} placeholder for the real file (or a neutral block when none is set). */
-export const applyLogo = (html: string, logo: Logo | null) => html.replace(/\{\{\s*logo\s*\}\}/g, logo?.dataUri || PLACEHOLDER)
+export const applyLogo = (html: string, logo: Logo | null, opts?: LogoRenderOpts) => {
+  const uri = !logo ? PLACEHOLDER : opts ? logoRenderUri(logo, opts.appearance) : logo.dataUri
+  return html.replace(/\{\{\s*logo\s*\}\}/g, uri)
+}
+
+/** Email templates: bake the current logo into stored HTML (with slots marked for later apply). */
+export function bakeLogoForTemplate(html: string, logo: Logo | null, opts: LogoRenderOpts): string {
+  const body = parseBodyFragment(html)
+  for (const img of body.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || ''
+    if (/\{\{\s*logo\s*\}\}/.test(src) || img.hasAttribute('data-pf-logo')) img.setAttribute('data-pf-logo', '')
+  }
+  return applyLogo(body.innerHTML, logo, opts)
+}
+
+/** Before rendering/applying a template, turn marked logo slots back into `{{logo}}` for live frames. */
+export function templateHtmlForLiveFrame(html: string): string {
+  const body = parseBodyFragment(html)
+  for (const img of body.querySelectorAll('[data-pf-logo]')) img.setAttribute('src', LOGO_PLACEHOLDER)
+  return body.innerHTML
+}
 
 /** What the chat server needs: facts only, never the image data. */
-export const logoMeta = () => { const l = state.logo; return l ? { kind: l.kind, w: l.w, h: l.h, label: l.label } : null }
+export const logoMeta = () => {
+  const l = state.logo
+  return l ? { kind: l.kind, w: l.w, h: l.h, label: l.label, hasDark: !!l.darkDataUri } : null
+}
 
 /** Run extraction for a raw frame and hand the result to the brand store. */
 export function harvestLogos(html: string, source: string) {

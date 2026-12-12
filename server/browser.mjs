@@ -3,12 +3,15 @@
 import { chromium } from 'playwright-core'
 import path from 'node:path'
 import { mhtmlToHtml } from './mhtml.mjs'
+import { packAssets, shrinkUri } from './assets.mjs'
 import { flattenPage, materializeCss, restoreCss } from './flatten.mjs'
 
 const PROFILE = process.env.BROWSER_PROFILE || path.resolve('.browser-profile')
-let ctxPromise = null
+const ctxs = new Map() // profile key -> Promise<BrowserContext>: each signed-in user gets their own Chrome profile (their logins never mix)
 
-export function getContext() {
+export function getContext(userId) {
+  const profileDir = userId ? path.join(PROFILE, 'users', String(userId).replace(/[^\w-]/g, '')) : PROFILE
+  let ctxPromise = ctxs.get(profileDir)
   if (!ctxPromise) {
     const opts = {
       headless: process.env.HEADED !== '1',
@@ -18,19 +21,22 @@ export function getContext() {
     }
     if (process.env.CHROME_PATH) opts.executablePath = process.env.CHROME_PATH
     else opts.channel = process.env.CHROME_CHANNEL || 'chrome'
-    ctxPromise = chromium.launchPersistentContext(PROFILE, opts).then((ctx) => {
-      ctx.on('close', () => { ctxPromise = null })
+    ctxPromise = chromium.launchPersistentContext(profileDir, opts).then((ctx) => {
+      ctx.on('close', () => { ctxs.delete(profileDir) })
       return ctx
     }).catch((e) => {
-      ctxPromise = null
+      ctxs.delete(profileDir)
       throw new Error(`Could not start Chrome (${e.message.split('\n')[0]}). Install Google Chrome, or set CHROME_PATH to a Chrome/Chromium binary.`)
     })
+    ctxs.set(profileDir, ctxPromise)
   }
   return ctxPromise
 }
 
 export async function closeBrowser() {
-  if (ctxPromise) { const c = await ctxPromise.catch(() => null); ctxPromise = null; await c?.close().catch(() => {}) }
+  const all = [...ctxs.values()]
+  ctxs.clear()
+  await Promise.all(all.map(async (p) => { const c = await p.catch(() => null); await c?.close().catch(() => {}) }))
 }
 
 /** key -> Session, so the chat's capture_browser tool can reach a canvas browser. */
@@ -47,8 +53,9 @@ export const normalizeUrl = (u) => {
 const KEY_FIX = { ' ': 'Space', Esc: 'Escape', Del: 'Delete', Left: 'ArrowLeft', Right: 'ArrowRight', Up: 'ArrowUp', Down: 'ArrowDown' }
 
 export class Session {
-  constructor(key, send, { w = 1280, h = 720 } = {}) {
+  constructor(key, send, { w = 1280, h = 720, userId } = {}) {
     this.key = key
+    this.userId = userId
     this.send = (o) => { try { send(o) } catch {} }
     this.w = w
     this.h = h
@@ -57,7 +64,7 @@ export class Session {
   }
 
   async start(url) {
-    const ctx = await getContext()
+    const ctx = await getContext(this.userId)
     this.page = await ctx.newPage()
     await this.page.setViewportSize({ width: this.w, height: this.h })
     this.cdp = await ctx.newCDPSession(this.page)
@@ -184,7 +191,24 @@ export class Session {
         html = `<!doctype html><body style="margin:0"><img alt="" style="display:block;width:100%" src="data:image/jpeg;base64,${shot.toString('base64')}"></body>`
         kind = 'image'
       }
-      return { title: info.title || info.url, url: info.url, w: info.w, h: height, html, digest: flat.html, kind, note, digestTruncated: flat.truncated }
+      // reusable pieces: tiny thumbnails + real icon SVGs (by id), a small reference screenshot, and the page's own theme
+      let assets = [], shot = ''
+      const scratch = await page.context().newPage().catch(() => null)
+      try {
+        if (scratch) {
+          await scratch.setContent('<!doctype html><body></body>')
+          assets = await packAssets(page.context(), flat.assets || [], { scratch })
+          const buf = await page.screenshot({ type: 'jpeg', quality: 70, fullPage: false })
+          shot = (await shrinkUri(scratch, 'data:image/jpeg;base64,' + buf.toString('base64'), { maxW: 800, maxH: 1600, type: 'image/jpeg', q: 0.6 }))?.uri || ''
+        }
+      } catch { /* the capture itself is still good */ } finally { await scratch?.close().catch(() => {}) }
+      const have = new Set(assets.map((a) => a.id))
+      let digest = flat.html
+        .replace(/ data-a="([a-z0-9]+)"/g, (m, id) => (have.has(id) ? m : ''))
+        .replace(/url\(\{\{a:([a-z0-9]+)\}\}\)/g, (m, id) => (have.has(id) ? m : 'url(img)'))
+      const nIcons = assets.filter((a) => a.kind === 'svg').length, nImgs = assets.length - nIcons
+      if (assets.length) digest = `<!-- assets: ${nImgs} images, ${nIcons} icons${flat.iconFamily ? ` (icon style: ${flat.iconFamily})` : ''}. Reuse by id: {{a:ID}} for images (in src or url()), {{svg:ID}} for icons. -->\n` + digest
+      return { title: info.title || info.url, url: info.url, w: info.w, h: height, html, digest, kind, note, digestTruncated: flat.truncated, assets, shot, theme: flat.theme, iconFamily: flat.iconFamily }
     } finally {
       if (resized) { await page.setViewportSize({ width: this.w, height: this.h }).catch(() => {}); await this.restartScreencast() }
     }

@@ -1,10 +1,10 @@
-# Freeframe
+# FreeFrame
 
 **An open-source canvas for exploring product UI.** Lay out HTML screens on an infinite board, steer them with a shared design foundation, and iterate in chat—without leaving the spatial context designers think in.
 
-Freeframe is built for early product design: comparing variants side by side, remixing real pages, and trying “what if we made this denser / darker / mobile-first?” on live markup instead of static mocks.
+FreeFrame is built for early product design: comparing variants side by side, remixing real pages, and trying “what if we made this denser / darker / mobile-first?” on live markup instead of static mocks.
 
-## Why Freeframe
+## Why FreeFrame
 
 - **Spatial exploration** — Screens live on a [tldraw](https://tldraw.dev) canvas. Pan, zoom, and place desktops, tablets, and components next to each other like a whiteboard.
 - **Foundation, not one-offs** — Colors, type, radius, and logo live in a **Foundation** panel. Every generated frame picks up those tokens so explorations stay on-brand until you choose to drift.
@@ -103,4 +103,4 @@ Built with [tldraw](https://tldraw.dev), [Vite](https://vitejs.dev), [Playwright
 
 ---
 
-Freeframe is independent open-source software, not affiliated with any commercial “frame” products. Name and scope: **free** exploration of **frames** on a canvas.
+FreeFrame is independent open-source software, not affiliated with any commercial “frame” products. Name and scope: **free** exploration of **frames** on a canvas.

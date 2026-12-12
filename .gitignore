@@ -2,3 +2,5 @@ node_modules
 dist
 .env
 .browser-profile
+data/
+public/fontawesome/

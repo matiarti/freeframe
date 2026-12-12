@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react'
 // One WebSocket per canvas browser shape, owned here (not by the React component) so that scrolling a shape off-screen
 // or re-rendering never drops the live page. Connections close when the shape is deleted.
 export type BState = { status: 'connecting' | 'live' | 'closed' | 'error'; url: string; title: string; error: string; capturing: boolean; hasFrame: boolean }
-export type Captured = { id: number; title: string; url: string; w: number; h: number; html: string; digest: string; kind: 'html' | 'image'; note?: string }
+export type Captured = { id: number; title: string; url: string; w: number; h: number; html: string; digest: string; kind: 'html' | 'image'; note?: string; assets?: any[]; shot?: string; theme?: Record<string, string | number> }
 
 type Conn = {
   ws: WebSocket; state: BState; img: HTMLImageElement | null; last: string; vw: number; vh: number
@@ -16,12 +16,17 @@ const idle: BState = { status: 'connecting', url: '', title: '', error: '', capt
 const listeners = new Map<string, Set<() => void>>()
 const emit = (shapeId: string, c: Conn) => { c.state = { ...c.state }; listeners.get(shapeId)?.forEach((l) => l()) }
 
-export function ensureConn(shapeId: string, key: string, w: number, h: number, force = false): Conn {
+// The open project: the server only streams a browser to the project's owner, and keys sessions by project.
+let projectId = ''
+export function setProject(id: string) { closeAll(); projectId = id }
+export function closeAll() { conns.forEach((c) => c.ws.close()); conns.clear() }
+
+export function ensureConn(shapeId: string, key: string, w: number, h: number, force = false, url = ''): Conn {
   const existing = conns.get(shapeId)
   if (existing && !force && existing.ws.readyState <= 1) return existing
   existing?.ws.close()
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  const ws = new WebSocket(`${proto}://${location.host}/api/browser?key=${encodeURIComponent(key)}&w=${w}&h=${h}`)
+  const ws = new WebSocket(`${proto}://${location.host}/api/browser?project=${encodeURIComponent(projectId)}&key=${encodeURIComponent(key)}&w=${w}&h=${h}${url ? `&url=${encodeURIComponent(url)}` : ''}`)
   const c: Conn = { ws, state: { ...idle }, img: null, last: '', vw: w, vh: h, pending: new Map(), nextId: 1 }
   conns.set(shapeId, c)
   ws.onmessage = (e) => {

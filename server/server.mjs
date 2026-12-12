@@ -1,12 +1,16 @@
 import http from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { WebSocketServer } from 'ws'
-import { runTurn, resetChat, callAnthropic } from './chat.mjs'
+import { runTurn, resetChat, callAnthropic, chats, repairHistory, CHAT_TOOL_NAMES } from './chat.mjs'
 import { mockModel } from './mock-model.mjs'
 import { Session, sessions, closeBrowser } from './browser.mjs'
+import { openDb, MAX_PROJECT_BYTES } from './db.mjs'
+import { createAuth, createMockIdp } from './auth.mjs'
+import { createVault } from './vault.mjs'
 
 // This process can spend your API budget and drive a Chrome that is logged in to your accounts.
-// So: listen on loopback only, and refuse any request that a web page on another origin could have caused.
+// So: listen on loopback only, refuse any request that a web page on another origin could have caused,
+// and require a signed-in user for everything except the sign-in flow itself.
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/
 const localOrigin = (o) => { try { return LOCAL.test(new URL(o).host) } catch { return false } }
 export function allowed(req) {
@@ -14,66 +18,225 @@ export function allowed(req) {
   const o = req.headers.origin
   return !o || localOrigin(o) // no Origin = not a browser page (curl etc.)
 }
+/** Stricter, for anything that changes state: a page on another localhost port (another dev server) must not be able to act with our cookie. */
+export const sameOrigin = (req) => !req.headers.origin || req.headers.origin === `http://${req.headers.host}`
 
-async function readJson(req, limit = 40_000_000) {
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status } }
+
+async function readBody(req, limit = 40_000_000) {
   let size = 0
   const chunks = []
-  for await (const c of req) { size += c.length; if (size > limit) throw new Error('Request too large'); chunks.push(c) }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+  for await (const c of req) { size += c.length; if (size > limit) throw new HttpError(413, 'Request too large'); chunks.push(c) }
+  return Buffer.concat(chunks).toString('utf8')
+}
+const readJson = async (req, limit) => {
+  const t = await readBody(req, limit)
+  try { return JSON.parse(t || '{}') } catch { throw new HttpError(400, 'Invalid JSON') }
+}
+const readForm = async (req) => new URLSearchParams(await readBody(req, 100_000))
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const skey = (userId, projectId, key) => `${userId}:${projectId}:${key}`
+
+const KEY_RE = /^sk-ant-[A-Za-z0-9_-]{20,300}$/
+/** Asks Anthropic whether a key is valid without spending tokens (lists one model). */
+async function verifyWithAnthropic(key) {
+  let r
+  try { r = await fetch('https://api.anthropic.com/v1/models?limit=1', { headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(8000) }) }
+  catch { return { ok: false, unreachable: true } }
+  return r.status === 401 || r.status === 403 ? { ok: false } : { ok: r.ok || r.status === 429 }
 }
 
-export function startServer({ port = Number(process.env.PORT) || 8787, mock = process.env.MOCK === '1' } = {}) {
-  const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)) }
+export function startServer({ port = Number(process.env.PORT) || 8787, mock = process.env.MOCK === '1', dbPath = process.env.DATABASE_PATH || 'data/app.db', publicUrl, anthropic = null, verifyKey = verifyWithAnthropic, secret } = {}) {
+  const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) }
+  const db = openDb(dbPath)
+  const vault = createVault({ dbPath, secret })
+  const fakeModel = mock && !anthropic // the built-in mock model; a custom `anthropic` function (tests) behaves like the real API: it needs a key
+  let server
+  const getPublicUrl = () => server.publicUrl || publicUrl || process.env.PUBLIC_URL || 'http://localhost:5173'
+  const auth = createAuth({ db, mock, getPublicUrl, getMockBase: () => `http://127.0.0.1:${server.address().port}` })
+  const mockIdp = mock ? createMockIdp({ getPublicUrl }) : null
+  const requireOwn = () => process.env.REQUIRE_USER_KEY === '1'
+  /** The key this user's chats run on: their own first; the server's .env key only when allowed. */
+  const keyFor = (userId) => {
+    const k = db.getUserKey(userId)
+    const own = k ? vault.decrypt(k.enc, userId) : null
+    return own || (requireOwn() ? null : process.env.ANTHROPIC_API_KEY || null)
+  }
+  const running = new Set() // chat ids with a turn in flight: one at a time per project
 
-  const server = http.createServer(async (req, res) => {
+  server = http.createServer(async (req, res) => {
     if (!allowed(req)) return send(res, 403, { error: 'forbidden origin' })
     const url = new URL(req.url, 'http://x')
+    const path = url.pathname
     try {
-      if (req.method === 'GET' && url.pathname === '/api/health') return send(res, 200, { ok: true, mock, hasKey: !!process.env.ANTHROPIC_API_KEY, browsers: [...sessions.keys()] })
-
-      if (req.method === 'POST' && url.pathname === '/api/chat/reset') {
-        resetChat((await readJson(req)).chatId)
-        return send(res, 200, { ok: true })
+      const mutating = req.method !== 'GET' && req.method !== 'HEAD'
+      if (mutating && !path.startsWith('/api/mock-idp/')) {
+        if (!sameOrigin(req)) return send(res, 403, { error: 'forbidden origin' })
+        if (req.method !== 'DELETE' && !/^application\/json/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'application/json required' })
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/chat') {
-        if (!/^application\/json/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'application/json required' })
+      // ---- public ----
+      if (req.method === 'GET' && path === '/api/health') {
+        return send(res, 200, {
+          ok: true,
+          mock,
+          hasKey: !!process.env.ANTHROPIC_API_KEY && !requireOwn(),
+          browsers: sessions.size,
+          chatTools: CHAT_TOOL_NAMES,
+        })
+      }
+      if (mockIdp && path.startsWith('/api/mock-idp/')) return mockIdp(req, res, url, readForm)
+      if (req.method === 'GET' && path === '/api/auth/providers') return send(res, 200, auth.providers())
+      let m
+      if (req.method === 'GET' && (m = /^\/api\/auth\/login\/(\w+)$/.exec(path))) return auth.login(req, res, m[1])
+      if (req.method === 'GET' && (m = /^\/api\/auth\/callback\/(\w+)$/.exec(path))) return auth.callback(req, res, m[1], url)
+      if (req.method === 'POST' && path === '/api/auth/logout') return auth.logout(req, res)
+
+      // ---- everything below needs a signed-in user ----
+      const user = auth.userFromRequest(req)
+      if (!user) return send(res, 401, { error: 'sign in required' })
+      if (req.method === 'GET' && path === '/api/me') return send(res, 200, { user })
+
+      // each user can bring their own Anthropic API key: their chats then use (and bill) their own account. Never sent back.
+      if (path === '/api/settings/key') {
+        const status = () => { const k = db.getUserKey(user.id); return { hasKey: !!k, last4: k?.last4 || null, serverKey: !!process.env.ANTHROPIC_API_KEY && !requireOwn(), requireOwn: requireOwn(), mock: fakeModel } }
+        if (req.method === 'GET') return send(res, 200, status())
+        if (req.method === 'PUT') {
+          const key = String((await readJson(req, 10_000)).key || '').trim()
+          if (!KEY_RE.test(key)) return send(res, 400, { error: 'That does not look like an Anthropic API key (it starts with sk-ant-).' })
+          if (!fakeModel) {
+            const v = await verifyKey(key)
+            if (v.unreachable) return send(res, 502, { error: 'Could not reach Anthropic to check the key. Try again.' })
+            if (!v.ok) return send(res, 400, { error: 'Anthropic rejected this key.' })
+          }
+          db.setUserKey(user.id, vault.encrypt(key, user.id), key.slice(-4))
+          return send(res, 200, status())
+        }
+        if (req.method === 'DELETE') { db.deleteUserKey(user.id); return send(res, 200, status()) }
+      }
+
+      // foundation + logo: one per user, shared across projects (not lost when switching canvases)
+      if (path === '/api/settings/foundation') {
+        if (req.method === 'GET') {
+          const row = db.getUserFoundation(user.id)
+          return send(res, 200, { foundation: row?.foundation ?? null, brand: row?.brand ?? null })
+        }
+        if (req.method === 'PUT') {
+          const b = await readJson(req, 2_000_000)
+          const foundation = b.foundation != null && typeof b.foundation === 'object' && !Array.isArray(b.foundation) ? b.foundation : null
+          const brand = b.brand != null && typeof b.brand === 'object' && !Array.isArray(b.brand) ? b.brand : null
+          if (!foundation && !brand) return send(res, 400, { error: 'foundation or brand required' })
+          db.setUserFoundation(user.id, { foundation, brand })
+          return send(res, 200, { ok: true })
+        }
+      }
+
+      // projects: every query is scoped to the user, so another user's id is indistinguishable from a missing one
+      if (path === '/api/projects') {
+        if (req.method === 'GET') return send(res, 200, { projects: db.listProjects(user.id).map((p) => ({ id: p.id, name: p.name, updatedAt: p.updated_at })) })
+        if (req.method === 'POST') {
+          const p = db.createProject(user.id, (await readJson(req, 10_000)).name)
+          return p ? send(res, 201, p) : send(res, 409, { error: 'Project limit reached. Delete one first.' })
+        }
+      }
+      if ((m = /^\/api\/projects\/([^/]+)$/.exec(path))) {
+        const id = m[1]
+        if (!UUID.test(id)) return send(res, 404, { error: 'not found' })
+        if (req.method === 'GET') {
+          const p = db.getProject(id, user.id)
+          if (!p) return send(res, 404, { error: 'not found' })
+          return send(res, 200, { id: p.id, name: p.name, rev: p.rev, canvas: p.canvas, meta: p.meta, chat: p.chat ? { units: p.chat.units || 0 } : null })
+        }
+        if (req.method === 'PUT') {
+          const b = await readJson(req, MAX_PROJECT_BYTES)
+          if (!Number.isInteger(b.baseRev)) return send(res, 400, { error: 'baseRev required' })
+          const r = db.saveProject(id, user.id, { name: b.name, canvas: b.canvas, meta: b.meta, baseRev: b.baseRev })
+          if (r.status === 404) return send(res, 404, { error: 'not found' })
+          return send(res, r.status, r.status === 200 ? { rev: r.rev } : { error: 'This project was changed in another tab or window.', rev: r.rev })
+        }
+        if (req.method === 'PATCH') {
+          const name = String((await readJson(req, 10_000)).name || '').trim()
+          return db.renameProject(id, user.id, name || 'Untitled') ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not found' })
+        }
+        if (req.method === 'DELETE') {
+          if (!db.deleteProject(id, user.id)) return send(res, 404, { error: 'not found' })
+          resetChat(id)
+          for (const [k, s] of sessions) if (k.startsWith(`${user.id}:${id}:`)) s.close()
+          return send(res, 200, { ok: true })
+        }
+      }
+
+      // chat: the project id is the chat id, so history survives reloads and server restarts
+      if (req.method === 'POST' && path === '/api/chat/reset') {
+        const id = String((await readJson(req, 10_000)).chatId)
+        if (!UUID.test(id) || !db.ownsProject(id, user.id)) return send(res, 404, { error: 'not found' })
+        resetChat(id)
+        db.saveChat(id, user.id, null)
+        return send(res, 200, { ok: true })
+      }
+      if (req.method === 'POST' && path === '/api/chat') {
         const body = await readJson(req)
+        const id = String(body.chatId)
+        if (!UUID.test(id) || !db.ownsProject(id, user.id)) return send(res, 404, { error: 'not found' })
+        if (running.has(id)) return send(res, 409, { error: 'A reply is already in progress for this project.' })
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' })
         const emit = (e) => res.write(JSON.stringify(e) + '\n')
-        if (!mock && !process.env.ANTHROPIC_API_KEY) { emit({ type: 'error', message: 'ANTHROPIC_API_KEY is not set. Put it in .env and restart, or run with MOCK=1.' }); return res.end() }
-        await runTurn({
-          ...body,
-          emit,
-          callModel: mock ? mockModel : callAnthropic,
-          captureBrowser: async (key, mode) => {
-            const s = sessions.get(key)
-            if (!s) throw new Error(`No browser ${key} is open.`)
-            return s.capture(mode)
-          },
-        })
+        const apiKey = fakeModel ? null : keyFor(user.id)
+        if (!fakeModel && !apiKey) { emit({ type: 'error', message: 'Add your Anthropic API key first: Account menu → API key. Your chats then run on your own account.' }); return res.end() }
+        running.add(id)
+        try {
+          if (!chats.has(id)) {
+            const saved = db.getChat(id, user.id)
+            if (saved) {
+              repairHistory(saved.messages)
+              chats.set(id, saved)
+            }
+          }
+          await runTurn({
+            ...body,
+            emit,
+            callModel: fakeModel ? mockModel : (b) => (anthropic || callAnthropic)(b, apiKey),
+            captureBrowser: async (key, mode) => {
+              const s = sessions.get(skey(user.id, id, key))
+              if (!s) throw new Error(`No browser ${key} is open.`)
+              return s.capture(mode)
+            },
+          })
+        } finally {
+          running.delete(id)
+          const c = chats.get(id)
+          if (c) db.saveChat(id, user.id, c)
+        }
         return res.end()
       }
       send(res, 404, { error: 'not found' })
     } catch (e) {
-      if (!res.headersSent) send(res, 500, { error: String(e.message || e) })
+      const status = e instanceof HttpError ? e.status : 500
+      if (status === 500) console.error('[api]', e)
+      if (!res.headersSent) send(res, status, { error: status === 500 ? 'Internal error' : e.message })
       else res.end()
     }
   })
 
-  // Live browser: one WebSocket per canvas browser shape.
+  // Live browser: one WebSocket per canvas browser shape. Same rules as HTTP: local host, same origin, signed in, owns the project.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8_000_000 })
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, 'http://x')
-    if (url.pathname !== '/api/browser' || !allowed(req)) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); return socket.destroy() }
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, url))
+    const reject = (line) => { socket.write(`HTTP/1.1 ${line}\r\n\r\n`); socket.destroy() }
+    if (url.pathname !== '/api/browser' || !allowed(req) || !sameOrigin(req)) return reject('403 Forbidden')
+    const user = auth.userFromRequest(req)
+    if (!user) return reject('401 Unauthorized')
+    const project = url.searchParams.get('project') || ''
+    if (!UUID.test(project) || !db.ownsProject(project, user.id)) return reject('404 Not Found')
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, url, user, project))
   })
-  wss.on('connection', async (ws, url) => {
-    const key = url.searchParams.get('key') || 'b' + Date.now()
-    const w = Number(url.searchParams.get('w')) || 1280
-    const h = Number(url.searchParams.get('h')) || 720
+  wss.on('connection', async (ws, url, user, project) => {
+    const key = skey(user.id, project, (url.searchParams.get('key') || 'b' + Date.now()).replace(/[^\w-]/g, '').slice(0, 20))
+    const w = Math.min(2400, Number(url.searchParams.get('w')) || 1280)
+    const h = Math.min(2400, Number(url.searchParams.get('h')) || 720)
     sessions.get(key)?.close()
-    const session = new Session(key, (o) => ws.readyState === 1 && ws.send(JSON.stringify(o)), { w, h })
+    const session = new Session(key, (o) => ws.readyState === 1 && ws.send(JSON.stringify(o)), { w, h, userId: user.id })
     session.bufferedAmount = () => ws.bufferedAmount
     ws.on('message', (data) => { try { session.handle(JSON.parse(data.toString())) } catch {} })
     ws.on('close', () => session.close())
@@ -81,8 +244,9 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
     catch (e) { session.send({ t: 'fatal', message: e.message }); ws.close() }
   })
 
-  server.listen(port, '127.0.0.1', () => console.log(`api on 127.0.0.1:${port} ${mock ? '(MOCK model)' : '(Anthropic)'}`))
-  server.stop = async () => { wss.close(); server.close(); await closeBrowser() }
+  server.listen(port, '127.0.0.1', () => console.log(`api on 127.0.0.1:${server.address().port} ${mock ? '(MOCK model + mock sign-in)' : '(Anthropic)'}`))
+  server.db = db
+  server.stop = async () => { wss.close(); server.close(); await closeBrowser(); db.close() }
   return server
 }
 

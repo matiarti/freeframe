@@ -2,10 +2,13 @@ import { Box, Editor, TLShapeId, createShapeId } from 'tldraw'
 import type { HtmlFrameShape } from './HtmlFrameShape'
 import type { BrowserShape } from './BrowserShape'
 import { harvestLogos } from './logos'
+import { assetStore } from './assets'
+import { componentStore, type ComponentDef } from './componentStore'
+import { tokenStore, type Tokens } from './tokens'
 
 export const GAP = 40
 
-export type FrameInfo = { key: string; title: string; w: number; h: number; html: string; digest: string; raw: boolean }
+export type FrameInfo = { key: string; title: string; w: number; h: number; x: number; y: number; html: string; digest: string; raw: boolean; shot?: string }
 
 export const htmlFrames = (editor: Editor) => editor.getCurrentPageShapes().filter((s) => s.type === 'html-frame') as HtmlFrameShape[]
 export const browserShapes = (editor: Editor) => editor.getCurrentPageShapes().filter((s) => s.type === 'browser-frame') as BrowserShape[]
@@ -21,8 +24,8 @@ export function nextKey(editor: Editor, prefix: 'f' | 'b'): string {
 /** What the server needs to know about the canvas. Captured pages send only their digest, never the (large) inlined HTML. */
 export function collectFrames(editor: Editor): FrameInfo[] {
   return htmlFrames(editor).map((s) => {
-    const { fid, title, w, h, html, digest, raw } = s.props
-    return { key: fid, title, w, h, raw, digest, html: raw && (digest || html.length > 300_000) ? '' : html }
+    const { fid, title, w, h, html, digest, raw, shot } = s.props
+    return { key: fid, title, w, h, x: s.x, y: s.y, raw, digest, ...(raw && shot ? { shot } : {}), html: raw && (digest || html.length > 300_000) ? '' : html }
   })
 }
 
@@ -36,31 +39,82 @@ export function placementFor(editor: Editor) {
 }
 
 export type Op =
-  | { type: 'create'; key: string; title: string; html: string; w: number; h: number; raw?: boolean; digest?: string }
+  | { type: 'create'; key: string; title: string; html: string; w: number; h: number; raw?: boolean; digest?: string; shot?: string; assets?: unknown[] }
   | { type: 'update'; key: string; html: string }
+  | { type: 'move'; key: string; x: number; y: number }
+  | { type: 'layout_frames'; moves: { key: string; x: number; y: number }[] }
+  | { type: 'update_component'; id: string; html?: string; controls?: ComponentDef['controls'] }
+  | { type: 'create_component'; id: string; name: string; html: string; controls?: ComponentDef['controls'] }
+  | { type: 'delete_component'; id: string }
+  | { type: 'rename_component'; id: string; name: string }
+  | { type: 'update_foundation'; patch: Partial<Tokens> }
 
 export function applyOp(editor: Editor, op: Op, cursor: ReturnType<typeof placementFor>) {
+  if (op.type === 'create_component') {
+    componentStore.upsert({ id: op.id, name: op.name, html: op.html, controls: op.controls })
+    return `Created component ${op.id} “${op.name}”`
+  }
+  if (op.type === 'update_component') {
+    const c = componentStore.get(op.id)
+    if (!c) return `No component ${op.id}`
+    componentStore.upsert({
+      ...c,
+      html: op.html ?? c.html,
+      controls: op.controls ?? c.controls,
+    })
+    return `Updated component ${op.id}`
+  }
+  if (op.type === 'delete_component') {
+    if (!componentStore.get(op.id)) return `No component ${op.id}`
+    componentStore.remove(op.id)
+    return `Deleted component ${op.id}`
+  }
+  if (op.type === 'rename_component') {
+    if (!componentStore.get(op.id)) return `No component ${op.id}`
+    componentStore.rename(op.id, op.name)
+    return `Renamed component ${op.id} to “${op.name}”`
+  }
+  if (op.type === 'update_foundation') {
+    tokenStore.set(op.patch)
+    return `Updated foundation (${tokenStore.get().appearance})`
+  }
   if (op.type === 'create') {
+    if (op.assets) assetStore.add(op.assets)
     const id = createShapeId()
     editor.createShape({
       id, type: 'html-frame', x: cursor.x, y: cursor.y,
-      props: { w: op.w, h: op.h, title: op.title, html: op.html, digest: op.digest || '', raw: !!op.raw, fid: op.key, loading: false },
+      props: { w: op.w, h: op.h, title: op.title, html: op.html, digest: op.digest || '', raw: !!op.raw, fid: op.key, loading: false, ...(op.shot ? { shot: op.shot } : {}) },
     } as any)
     cursor.x += op.w + GAP
     if (op.raw && op.html) harvestLogos(op.html, op.title)
     cursor.created.push(id)
     return `Created ${op.key} “${op.title}”`
   }
-  const target = htmlFrames(editor).find((s) => s.props.fid === op.key)
-  if (!target) return `Could not find ${op.key}`
-  editor.updateShape({ id: target.id, type: 'html-frame', props: { html: op.html } } as any)
-  cursor.touched.push(target.id)
-  return `Edited ${op.key} “${target.props.title}”`
+  if (op.type === 'move' || op.type === 'layout_frames') {
+    const moves = op.type === 'move' ? [{ key: op.key, x: op.x, y: op.y }] : op.moves
+    const done: string[] = []
+    for (const m of moves) {
+      const target = htmlFrames(editor).find((s) => s.props.fid === m.key)
+      if (!target) { done.push(`skipped ${m.key} (not found)`); continue }
+      editor.updateShape({ id: target.id, type: 'html-frame', x: m.x, y: m.y })
+      cursor.touched.push(target.id)
+      done.push(`${m.key} → ${Math.round(m.x)},${Math.round(m.y)}`)
+    }
+    return done.length ? `Moved ${done.join('; ')}` : 'No frames moved.'
+  }
+  if (op.type === 'update') {
+    const target = htmlFrames(editor).find((s) => s.props.fid === op.key)
+    if (!target) return `Could not find ${op.key}`
+    editor.updateShape({ id: target.id, type: 'html-frame', props: { html: op.html } } as any)
+    cursor.touched.push(target.id)
+    return `Edited ${op.key} “${target.props.title}”`
+  }
+  return 'Unknown op'
 }
 
 /** Frame `bounds` inside the free area between the Foundation panel (left) and the chat panel (right). */
-export function focusBounds(editor: Editor, bounds: Box, animate = true) {
-  const LEFT = 290, RIGHT = 380, TOP = 64, BOTTOM = 70, INSET = 24, MAX_ZOOM = 1.5
+export function focusBounds(editor: Editor, bounds: Box, animate = true, extraLeft = 0) {
+  const LEFT = 290 + extraLeft, RIGHT = 380, TOP = 64, BOTTOM = 70, INSET = 24, MAX_ZOOM = 1.5
   const vp = editor.getViewportScreenBounds()
   const areaW = Math.max(200, vp.w - LEFT - RIGHT - INSET * 2)
   const areaH = Math.max(200, vp.h - TOP - BOTTOM - INSET * 2)
@@ -70,7 +124,7 @@ export function focusBounds(editor: Editor, bounds: Box, animate = true) {
   editor.setCamera(camera, animate ? { animation: { duration: 300 } } : { immediate: true })
 }
 
-export function focusShapes(editor: Editor, ids: TLShapeId[]) {
+export function focusShapes(editor: Editor, ids: TLShapeId[], extraLeft = 0) {
   const boxes = ids.map((id) => editor.getShapePageBounds(id)).filter(Boolean) as Box[]
-  if (boxes.length) focusBounds(editor, Box.Common(boxes))
+  if (boxes.length) focusBounds(editor, Box.Common(boxes), true, extraLeft)
 }

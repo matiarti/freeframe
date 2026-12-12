@@ -1,0 +1,179 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Tldraw, Editor, Box, createShapeId, type TLComponents } from 'tldraw'
+import { Callout, Button, Skeleton, Text } from '@fluxui-dev/react'
+import { HtmlFrameShapeUtil } from './HtmlFrameShape'
+import { BrowserShapeUtil } from './BrowserShape'
+import { ImportProvider } from './ImportDialog'
+import { LeftShell } from './LeftShell'
+import { RightShell } from './RightShell'
+import { ShellInsets } from './ShellInsets'
+import { useShellCollapse } from './shellCollapse'
+import { ProjectBar, type ProjectInfo } from './ProjectBar'
+import { sampleHero, samplePricing } from './samples'
+import { focusBounds } from './canvas'
+import { api } from './api'
+import { engine, type SavedProject } from './persist'
+import { closeConn, setProject as setBrowserProject } from './browserClient'
+import type { User } from './Auth'
+import * as logos from './logos'
+import { tokenStore } from './tokens'
+import { assetStore } from './assets'
+import { flushUserFoundation, loadUserFoundation, resetUserFoundationSession, scheduleUserFoundationSave } from './userFoundation'
+import { brandStore } from './logos'
+
+const shapeUtils = [HtmlFrameShapeUtil, BrowserShapeUtil]
+const tldrawComponents: TLComponents = {
+  StylePanel: null,
+  Toolbar: null,
+  MenuPanel: null,
+  HelperButtons: null,
+  NavigationPanel: null,
+}
+const tldrawOptions = { actionShortcutsLocation: 'menu' as const }
+const lastKey = (u: User) => `pf:last:${u.id}`
+
+function seed(editor: Editor) {
+  editor.createShapes([
+    { id: createShapeId(), type: 'html-frame', x: 0, y: 0, props: { w: 520, h: 380, title: 'Hero (source)', html: sampleHero, fid: 'f1' } },
+    { id: createShapeId(), type: 'html-frame', x: 580, y: 0, props: { w: 520, h: 380, title: 'Pricing (source)', html: samplePricing, fid: 'f2' } },
+  ] as any)
+}
+
+export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+  const [projects, setProjects] = useState<ProjectInfo[]>([])
+  const [project, setOpen] = useState<SavedProject | null>(null)
+  const [loadingMsg, setLoadingMsg] = useState('Loading your project…')
+  const [error, setError] = useState('')
+  const { leftCollapsed, rightCollapsed, toggleLeft, toggleRight, expandRight } = useShellCollapse()
+
+  const open = useCallback(async (id: string, opts?: { keepMounted?: boolean }) => {
+    if (engine.hasEditor) await engine.flush().catch(() => {})
+    engine.detach()
+    if (!opts?.keepMounted) setOpen(null)
+    setLoadingMsg('Loading your project…')
+    setError('')
+    try {
+      const p = await api<SavedProject>(`/api/projects/${id}`)
+      setBrowserProject(p.id)
+      engine.stage(p)
+      try { localStorage.setItem(lastKey(user), p.id) } catch { /* private mode */ }
+      setOpen(p)
+    } catch (e: any) { setError(e.message) }
+  }, [user])
+
+  const create = useCallback(async () => {
+    const p = await api<ProjectInfo>('/api/projects', { method: 'POST', body: { name: 'Untitled' } })
+    setProjects((l) => [p, ...l])
+    await open(p.id)
+  }, [open])
+
+  useEffect(() => {
+    let cancelled = false
+    const slow = window.setTimeout(() => {
+      if (!cancelled && !project) setLoadingMsg('Still loading… large projects can take a moment.')
+    }, 4000)
+    ;(async () => {
+      try {
+        await loadUserFoundation()
+        if (cancelled) return
+        const { projects: list } = await api<{ projects: ProjectInfo[] }>('/api/projects')
+        if (cancelled) return
+        setProjects(list)
+        let last = ''
+        try { last = localStorage.getItem(lastKey(user)) || '' } catch { /* ignore */ }
+        const id = list.find((p) => p.id === last)?.id || list[0]?.id
+        if (id) await open(id)
+        else await create()
+      } catch (e: any) { if (!cancelled) setError(e.message) }
+    })()
+    const hide = () => { if (document.visibilityState === 'hidden') void engine.flush() }
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      cancelled = true
+      window.clearTimeout(slow)
+      document.removeEventListener('visibilitychange', hide)
+      engine.detach()
+      resetUserFoundationSession()
+    }
+  }, [])
+
+  useEffect(() => {
+    const u1 = tokenStore.subscribe(scheduleUserFoundationSave)
+    const u2 = brandStore.subscribe(scheduleUserFoundationSave)
+    return () => { u1(); u2() }
+  }, [user.id])
+
+  const onMount = useCallback((editor: Editor) => {
+    editor.user.updateUserPreferences({ colorScheme: 'system' })
+    if (import.meta.env.DEV) { (window as any).__editor = editor; (window as any).__logos = logos; (window as any).__engine = engine; (window as any).__tokens = tokenStore; (window as any).__assets = assetStore }
+    editor.sideEffects.registerAfterDeleteHandler('shape', (shape) => { if (shape.type === 'browser-frame') closeConn(shape.id) })
+    const fresh = engine.attach(editor, project!)
+    if (fresh) { seed(editor); engine.dirty() }
+    focusBounds(editor, new Box(0, 0, 1100, 380), false)
+  }, [project])
+
+  async function rename(name: string) {
+    engine.rename(name)
+    setProjects((l) => l.map((p) => (p.id === project?.id ? { ...p, name } : p)))
+  }
+
+  async function remove() {
+    if (!project) return
+    const id = project.id
+    engine.detach(); setOpen(null)
+    await api(`/api/projects/${id}`, { method: 'DELETE' })
+    try { localStorage.removeItem(lastKey(user)) } catch { /* ignore */ }
+    const rest = projects.filter((p) => p.id !== id)
+    setProjects(rest)
+    if (rest[0]) await open(rest[0].id); else await create()
+  }
+
+  async function signOut() {
+    await engine.flush().catch(() => {})
+    await flushUserFoundation()
+    engine.detach()
+    await api('/api/auth/logout', { method: 'POST' }).catch(() => {})
+    onSignOut()
+  }
+
+  if (error) return <div className="fixed inset-0 flex items-center justify-center p-6"><Callout variant="danger" heading="Could not load your projects" text={error} actions={<Button size="sm" onClick={() => location.reload()}>Retry</Button>} /></div>
+  return (
+    <div className="pf-workspace dark fixed inset-0 bg-zinc-950">
+      {project ? (
+        <Tldraw key={project.id} shapeUtils={shapeUtils} components={tldrawComponents} options={tldrawOptions} onMount={onMount}>
+          <ShellInsets leftCollapsed={leftCollapsed} rightCollapsed={rightCollapsed} />
+          <ImportProvider>
+            <LeftShell
+              collapsed={leftCollapsed}
+              onToggleCollapsed={toggleLeft}
+              projectBar={
+                <ProjectBar
+                  embedded
+                  user={user}
+                  projects={projects}
+                  currentId={project.id}
+                  onOpen={open}
+                  onNew={create}
+                  onRename={rename}
+                  onDelete={remove}
+                  onSignOut={signOut}
+                />
+              }
+            />
+            <RightShell
+              collapsed={rightCollapsed}
+              onToggleCollapsed={toggleRight}
+              onExpand={expandRight}
+              projectId={project.id}
+            />
+          </ImportProvider>
+        </Tldraw>
+      ) : (
+        <div className="fixed inset-0 flex flex-col items-center justify-center gap-3 p-6 bg-zinc-950">
+          <Skeleton className="h-8 w-48" />
+          <Text variant="subtle">{loadingMsg}</Text>
+        </div>
+      )}
+    </div>
+  )
+}

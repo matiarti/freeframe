@@ -4,9 +4,167 @@
 
 html, body, #root { height: 100%; margin: 0; }
 
-/* tldraw's built-in menu, toolbar and zoom controls: same frosted material as the panels */
-.tlui-menu-zone, .tlui-toolbar__inner, .tlui-zoom-menu, .tlui-help-menu, .tlui-minimap {
-  background: color-mix(in srgb, var(--tl-color-panel, #fff) 62%, transparent) !important;
-  backdrop-filter: blur(24px) saturate(1.5);
-  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+.tl-watermark_SEE-LICENSE {
+  visibility: hidden !important;
+  pointer-events: none !important;
+  height: 0 !important;
+  overflow: hidden !important;
+}
+
+/* App shell: isolate typography from tldraw canvas scaling */
+.pf-shell-sidebar,
+.pf-shell-sidebar *,
+.pf-chat,
+.pf-chat * {
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+}
+
+/* Compact property rows — avoid clipping Flux selects/inputs */
+.pf-lib-control [data-flux-select] button,
+.pf-lib-control [data-flux-select-trigger],
+.pf-lib-control input:not([type='checkbox']) {
+  min-height: 1.75rem;
+  height: auto;
+  line-height: 1.25rem;
+  font-size: 0.75rem;
+}
+.pf-lib-control [data-flux-select] button {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+.pf-chat {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.pf-chat button,
+.pf-chat [data-flux-button] {
+  user-select: none;
+}
+.pf-chat ::selection {
+  background: rgb(56 189 248 / 35%);
+}
+.pf-chat-transcript,
+.pf-chat-message,
+.pf-chat-transcript .flux-text {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+.pf-chat-composer,
+.pf-chat-message {
+  font-size: 0.875rem !important;
+  line-height: 1.375rem !important;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Canvas inset between solid sidebars (set by ShellInsets.tsx) */
+:root {
+  --pf-shell-left: 340px;
+  --pf-shell-right: 380px;
+}
+
+.tlui-layout__top__left:empty {
+  display: none;
+}
+
+/* Pinned action bar + page panel (left sidebar) */
+.pf-action-bar,
+.pf-actions-inline .tlui-toolbar {
+  min-height: 0;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 0;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0;
+}
+.pf-actions-edit .tlui-toolbar {
+  width: max-content;
+}
+.pf-actions-zoom .tlui-toolbar {
+  width: auto;
+  flex-wrap: nowrap;
+}
+.pf-action-bar .tlui-button__tool {
+  width: 1.75rem;
+  height: 1.75rem;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  flex-shrink: 0;
+}
+.pf-action-bar [data-testid='minimap.zoom-menu-button'],
+.pf-action-bar .tlui-zoom-menu__button {
+  width: auto !important;
+  min-width: 2.85rem !important;
+  max-width: none !important;
+  padding: 0 0.35rem !important;
+}
+.pf-action-bar [data-testid='minimap.zoom-menu-button'] span,
+.pf-action-bar .tlui-zoom-menu__button span {
+  display: block;
+  min-width: 2.25rem;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.75rem;
+  text-align: center;
+}
+.pf-actions-inline .tlui-menu-zone,
+.pf-actions-inline .tlui-row {
+  margin: 0 !important;
+  width: 100%;
+  max-width: 100%;
+}
+.pf-action-bar [data-testid='main.menu.button'] {
+  width: 1.75rem;
+  height: 1.75rem;
+  min-height: 1.75rem;
+}
+.pf-actions-edit {
+  scrollbar-width: none;
+}
+.pf-actions-edit::-webkit-scrollbar {
+  display: none;
+}
+
+/* Solid, minimal chrome on remaining tldraw controls */
+.pf-shell-sidebar .tlui-toolbar,
+.pf-actions-inline .tlui-toolbar,
+.tlui-toolbar__inner,
+.tlui-zoom-menu,
+.tlui-help-menu,
+.tlui-navigation-panel .tlui-toolbar,
+.tlui-minimap {
+  background: #18181b !important;
+  border-color: #3f3f46 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Compact tools live in the left sidebar */
+.pf-canvas-tools .tlui-main-toolbar {
+  position: static !important;
+  display: block !important;
+  grid-column: auto !important;
+  grid-row: auto !important;
+  padding: 0 !important;
+  max-width: 100% !important;
+  justify-content: flex-start !important;
+}
+.pf-canvas-tools .tlui-main-toolbar__inner {
+  width: 100%;
+}
+.pf-canvas-tools .tlui-main-toolbar__left {
+  width: 100%;
+}
+.pf-canvas-tools .tlui-main-toolbar__extras {
+  display: none;
+}
+.pf-canvas-tools .tlui-toolbar {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 4px;
 }
