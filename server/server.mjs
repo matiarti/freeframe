@@ -13,13 +13,36 @@ import { createVault } from './vault.mjs'
 // and require a signed-in user for everything except the sign-in flow itself.
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/
 const localOrigin = (o) => { try { return LOCAL.test(new URL(o).host) } catch { return false } }
+
+function deployedOrigins() {
+  const out = []
+  for (const raw of [process.env.PUBLIC_URL, process.env.VERCEL_URL && `https://${process.env.VERCEL_URL}`]) {
+    if (!raw) continue
+    try { out.push(new URL(raw).origin) } catch { /* skip */ }
+  }
+  return out
+}
+
+function deployedHost(host) {
+  return deployedOrigins().some((o) => { try { return new URL(o).host === host } catch { return false } })
+}
+
 export function allowed(req) {
-  if (!LOCAL.test(req.headers.host || '')) return false // DNS rebinding
+  const host = req.headers.host || ''
+  if (!LOCAL.test(host) && !deployedHost(host)) return false
   const o = req.headers.origin
-  return !o || localOrigin(o) // no Origin = not a browser page (curl etc.)
+  if (!o) return true
+  if (localOrigin(o)) return true
+  return deployedOrigins().includes(o)
 }
 /** Stricter, for anything that changes state: a page on another localhost port (another dev server) must not be able to act with our cookie. */
-export const sameOrigin = (req) => !req.headers.origin || req.headers.origin === `http://${req.headers.host}`
+export function sameOrigin(req) {
+  const o = req.headers.origin
+  if (!o) return true
+  const host = req.headers.host || ''
+  if (LOCAL.test(host)) return o === `http://${host}` || o === `https://${host}`
+  return deployedOrigins().includes(o)
+}
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status } }
 
@@ -47,14 +70,18 @@ async function verifyWithAnthropic(key) {
   return r.status === 401 || r.status === 403 ? { ok: false } : { ok: r.ok || r.status === 429 }
 }
 
-export function startServer({ port = Number(process.env.PORT) || 8787, mock = process.env.MOCK === '1', dbPath = process.env.DATABASE_PATH || 'data/app.db', publicUrl, anthropic = null, verifyKey = verifyWithAnthropic, secret } = {}) {
+export function startServer({ port = Number(process.env.PORT) || 8787, mock = process.env.MOCK === '1', dbPath = process.env.DATABASE_PATH || (process.env.VERCEL ? '/tmp/freeframe/app.db' : 'data/app.db'), publicUrl, anthropic = null, verifyKey = verifyWithAnthropic, secret, listen = true } = {}) {
   const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) }
   const db = openDb(dbPath)
   const vault = createVault({ dbPath, secret })
   const fakeModel = mock && !anthropic // the built-in mock model; a custom `anthropic` function (tests) behaves like the real API: it needs a key
   let server
-  const getPublicUrl = () => server.publicUrl || publicUrl || process.env.PUBLIC_URL || 'http://localhost:5173'
-  const auth = createAuth({ db, mock, getPublicUrl, getMockBase: () => `http://127.0.0.1:${server.address().port}` })
+  const getPublicUrl = () => server?.publicUrl || publicUrl || process.env.PUBLIC_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'http://localhost:5173')
+  const getMockBase = () => {
+    const addr = server?.address?.()
+    return addr ? `http://127.0.0.1:${addr.port}` : getPublicUrl().replace(/\/$/, '')
+  }
+  const auth = createAuth({ db, mock, getPublicUrl, getMockBase })
   const mockIdp = mock ? createMockIdp({ getPublicUrl }) : null
   const requireOwn = () => process.env.REQUIRE_USER_KEY === '1'
   /** The key this user's chats run on: their own first; the server's .env key only when allowed. */
@@ -244,7 +271,9 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
     catch (e) { session.send({ t: 'fatal', message: e.message }); ws.close() }
   })
 
-  server.listen(port, '127.0.0.1', () => console.log(`api on 127.0.0.1:${server.address().port} ${mock ? '(MOCK model + mock sign-in)' : '(Anthropic)'}`))
+  if (listen) {
+    server.listen(port, '127.0.0.1', () => console.log(`api on 127.0.0.1:${server.address().port} ${mock ? '(MOCK model + mock sign-in)' : '(Anthropic)'}`))
+  }
   server.db = db
   server.stop = async () => { wss.close(); server.close(); await closeBrowser(); db.close() }
   return server

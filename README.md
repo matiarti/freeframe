@@ -87,9 +87,23 @@ Browser sessions use a dedicated profile under `.browser-profile` (gitignored) s
 
 The chat backend loads frame content through tools (`list_frames`, `read_frame`, `create_frame`, `patch_frame`, `capture_browser`) so each turn stays small. Captured pages are simplified to a stylesheet-free digest for the model; generated UI is full HTML with your foundation CSS injected at render time.
 
+## Deploy on Vercel (static app + serverless API)
+
+The Vite build is static; **auth, projects, chat, and settings need the Node API**. This repo ships a serverless handler at `api/index.mjs` and `vercel.json` rewrites so `/api/*` hits it on Vercel.
+
+1. Import the repo in Vercel (framework: Vite, or use the included `vercel.json`).
+2. Set environment variables (Project → Settings → Environment Variables), at minimum:
+   - `PUBLIC_URL` = `https://your-deployment.vercel.app` (must match the site you open; used for OAuth callbacks).
+   - `ANTHROPIC_API_KEY` and/or expect users to add their own keys in the app.
+   - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` and/or `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`, with provider callback URLs like `https://your-deployment.vercel.app/api/auth/callback/google`.
+   - `SECRETS_KEY` = a long random string (encrypts stored API keys; must stay stable across deploys).
+3. Redeploy after changing env vars.
+
+**Limitations on Vercel:** the SQLite database lives under `/tmp` (not durable across all instances). Live **browser** capture needs Chrome and WebSockets on a long-running machine—use `npm run dev` locally or a VM for that workflow.
+
 ## Security
 
-The API **only binds to localhost** and rejects cross-origin browser requests. It can drive Chrome that may be logged into your accounts and consume your Anthropic budget—run it only on machines you trust, and do not expose the port to your network.
+Locally, the API **only binds to localhost** and rejects cross-origin browser requests. When deployed with `PUBLIC_URL` / `VERCEL_URL`, it accepts that host only. It can drive Chrome that may be logged into your accounts and consume your Anthropic budget—run it only on machines you trust, and do not expose the port to your network.
 
 ## Contributing
 
