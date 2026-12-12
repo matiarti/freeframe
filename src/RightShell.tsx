@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { ShellAccordion, ShellSidebar } from './shellChrome'
+import { ChatBubbleLeftRightIcon, ArrowUpTrayIcon } from '@fluxui-dev/react/icons'
+import { ShellAccordion, ShellCollapsedIcon, ShellSidebar } from './shellChrome'
 import { ImportActions } from './ImportDialog'
 import { ChatPanel } from './ChatPanel'
 import { ComponentInstancePanel, useComponentInstanceActive } from './ComponentInstancePanel'
@@ -44,6 +45,14 @@ export function RightShell({
       onToggleCollapsed={onToggleCollapsed}
       title="Assistant"
       testId="right-shell"
+      collapsedStrip={
+        <>
+          <ShellCollapsedIcon label="Chat" icon={ChatBubbleLeftRightIcon} onClick={onToggleCollapsed} />
+          {!instanceActive && (
+            <ShellCollapsedIcon label="Import" icon={ArrowUpTrayIcon} onClick={onToggleCollapsed} />
+          )}
+        </>
+      }
     >
       <ComponentDetailsSection />
       {!instanceActive && (
@@ -51,9 +60,9 @@ export function RightShell({
           <ImportActions />
         </ShellAccordion>
       )}
-      <ShellAccordion title="Chat" defaultOpen bodyClassName="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <ChatPanel projectId={projectId} embedded bare />
-      </ShellAccordion>
+      </div>
     </ShellSidebar>
   )
 }

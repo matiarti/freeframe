@@ -21,7 +21,7 @@ export function SidebarActionBar() {
 
   return (
     <div
-      className="pf-action-bar pf-actions-inline shrink-0 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5"
+      className="pf-action-bar pf-actions-inline shrink-0 rounded-xl border border-zinc-800/80 bg-zinc-950 p-0.5"
       onPointerDown={stopCanvas}
       onWheel={stopCanvas}
     >

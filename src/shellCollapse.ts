@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
 const leftKey = 'pf:shell:left'
 const rightKey = 'pf:shell:right'
@@ -19,6 +19,8 @@ function write(key: string, collapsed: boolean) {
 export function useShellCollapse() {
   const [leftCollapsed, setLeftCollapsed] = useState(() => read(leftKey, false))
   const [rightCollapsed, setRightCollapsed] = useState(() => read(rightKey, false))
+  const snap = useRef({ left: leftCollapsed, right: rightCollapsed })
+  snap.current = { left: leftCollapsed, right: rightCollapsed }
 
   const toggleLeft = useCallback(() => {
     setLeftCollapsed((c) => {
@@ -42,5 +44,22 @@ export function useShellCollapse() {
     })
   }, [])
 
-  return { leftCollapsed, rightCollapsed, toggleLeft, toggleRight, expandRight }
+  const expandLeft = useCallback(() => {
+    setLeftCollapsed((c) => {
+      if (!c) return c
+      write(leftKey, false)
+      return false
+    })
+  }, [])
+
+  const toggleZen = useCallback(() => {
+    const { left, right } = snap.current
+    const collapseBoth = !(left && right)
+    write(leftKey, collapseBoth)
+    write(rightKey, collapseBoth)
+    setLeftCollapsed(collapseBoth)
+    setRightCollapsed(collapseBoth)
+  }, [])
+
+  return { leftCollapsed, rightCollapsed, toggleLeft, toggleRight, expandRight, expandLeft, toggleZen }
 }

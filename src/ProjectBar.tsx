@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditor } from 'tldraw'
 import { Badge, Button, Callout, Dropdown, Heading, Input, Modal, Text, Tooltip } from '@fluxui-dev/react'
 import { PlusIcon } from '@fluxui-dev/react/icons'
@@ -18,15 +18,19 @@ const COLOR = { idle: 'zinc', pending: 'amber', saving: 'amber', saved: 'green',
 export function ProjectBar(p: {
   user: User; projects: ProjectInfo[]; currentId: string
   onOpen: (id: string) => void; onNew: () => void; onRename: (name: string) => void; onDelete: () => void; onSignOut: () => void
+  /** @deprecated use variant */
   embedded?: boolean
+  variant?: 'rail' | 'panel' | 'floating'
 }) {
   const st = useSyncExternalStore(engine.subscribe, engine.getState)
   const current = p.projects.find((x) => x.id === p.currentId)
   const [draftName, setDraftName] = useState(current?.name ?? '')
+  const [renaming, setRenaming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [keyOpen, setKeyOpen] = useState(false)
   const [migrateOpen, setMigrateOpen] = useState(false)
   const [migratePreview, setMigratePreview] = useState<EmailMigrateReport | null>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
   const editor = useEditor()
 
   const refreshMigratePreview = useCallback(() => {
@@ -39,10 +43,22 @@ export function ProjectBar(p: {
     setMigratePreview(migrateEmailProjectData(componentStore.list(), frames).report)
   }, [editor])
 
-  useEffect(() => { setDraftName(current?.name ?? '') }, [p.currentId, current?.name])
+  useEffect(() => {
+    setDraftName(current?.name ?? '')
+    setRenaming(false)
+  }, [p.currentId, current?.name])
+  useEffect(() => {
+    if (renaming) {
+      requestAnimationFrame(() => {
+        renameInputRef.current?.focus()
+        renameInputRef.current?.select()
+      })
+    }
+  }, [renaming])
   useEffect(() => { const o = () => setKeyOpen(true); window.addEventListener(OPEN_KEY, o); return () => window.removeEventListener(OPEN_KEY, o) }, [])
 
   function commitName() {
+    setRenaming(false)
     const next = draftName.trim()
     if (!next || next === current?.name) {
       setDraftName(current?.name ?? '')
@@ -51,85 +67,219 @@ export function ProjectBar(p: {
     p.onRename(next)
   }
 
-  const chrome = (
-    <div className="space-y-2.5">
-      <div className="flex items-center gap-1">
-        <div
-          className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950 p-0.5"
-          role="tablist"
-          aria-label="Projects"
-        >
-          {p.projects.map((proj) => {
-            const active = proj.id === p.currentId
-            return (
-              <Tooltip key={proj.id} content={proj.name}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={active ? 'project-tab-active' : undefined}
-                  onClick={() => { if (!active) p.onOpen(proj.id) }}
-                  className={[
-                    'max-w-[7.5rem] shrink-0 truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors',
-                    active
-                      ? 'bg-zinc-800 text-zinc-50 ring-1 ring-zinc-700'
-                      : 'text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200',
-                  ].join(' ')}
-                >
-                  {proj.name || 'Untitled'}
-                </button>
-              </Tooltip>
-            )
-          })}
-        </div>
-        <Tooltip content="New project">
-          <Button size="sm" variant="ghost" square icon={PlusIcon} aria-label="New project" onClick={p.onNew} />
-        </Tooltip>
-      </div>
+  const variant = p.variant ?? (p.embedded ? 'panel' : 'floating')
 
-      <Input
-        aria-label="Project name"
-        size="sm"
-        value={draftName}
-        maxLength={80}
-        placeholder="Untitled"
-        className="border-zinc-800! bg-zinc-950! text-[15px]! font-semibold tracking-tight text-zinc-50! shadow-none!"
-        onChange={(e: any) => setDraftName(e.target.value)}
-        onBlur={commitName}
-        onKeyDown={(e: any) => {
-          if (e.key === 'Enter') { e.preventDefault(); commitName(); (e.target as HTMLInputElement).blur() }
-          if (e.key === 'Escape') { setDraftName(current?.name ?? ''); (e.target as HTMLInputElement).blur() }
-        }}
-      />
-
-      <div className="flex items-center gap-1.5">
-        <Badge color={COLOR[st.status]} data-testid="save-status">{LABEL[st.status]}</Badge>
-        <div className="flex-1" />
-        <Dropdown>
-          <Dropdown.Trigger>
-            <Button size="sm" variant="ghost" square aria-label="Project actions">•••</Button>
-          </Dropdown.Trigger>
-          <Dropdown.Menu>
-            <Dropdown.Item
-              onClick={() => {
-                refreshMigratePreview()
-                setMigrateOpen(true)
-              }}
+  const browserTabs = (
+    <div className="flex h-full min-w-0 flex-1 items-end">
+      <div
+        className="pf-tab-strip flex h-full min-w-0 items-end overflow-x-auto px-2.5"
+        role="tablist"
+        aria-label="Projects"
+      >
+        {p.projects.map((proj) => {
+          const active = proj.id === p.currentId
+          return (
+            <div
+              key={proj.id}
+              data-active={active ? 'true' : 'false'}
+              className="pf-browser-tab flex min-w-[7.5rem] max-w-[13rem] shrink-0 items-center transition-colors"
             >
-              Tune up email project…
-            </Dropdown.Item>
-            <Dropdown.Item variant="danger" onClick={() => setDeleting(true)}>Delete project…</Dropdown.Item>
-          </Dropdown.Menu>
-        </Dropdown>
-        <AccountMenu user={p.user} onSignOut={p.onSignOut} onApiKey={() => setKeyOpen(true)} />
+              {active && renaming ? (
+                <div className="flex w-full items-center gap-1.5 px-2.5">
+                  <span
+                    className="size-1.5 shrink-0 rounded-full"
+                    style={{ background: 'var(--pf-accent)' }}
+                    aria-hidden
+                  />
+                  <input
+                    ref={renameInputRef}
+                    aria-label="Project name"
+                    value={draftName}
+                    maxLength={80}
+                    placeholder="Untitled"
+                    className="min-w-0 flex-1 rounded bg-zinc-900 px-1 py-0.5 text-xs font-medium text-zinc-50 outline-none ring-1 ring-zinc-700"
+                    onChange={(e) => setDraftName(e.target.value)}
+                    onBlur={commitName}
+                    onKeyDown={(e) => {
+                      e.stopPropagation()
+                      if (e.key === 'Enter') { e.preventDefault(); commitName() }
+                      if (e.key === 'Escape') { setDraftName(current?.name ?? ''); setRenaming(false) }
+                    }}
+                  />
+                </div>
+              ) : (
+                <Tooltip content={active ? `${proj.name || 'Untitled'} · Double-click to rename` : (proj.name || 'Untitled')}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={active ? 'project-tab-active' : undefined}
+                    onClick={() => { if (!active) p.onOpen(proj.id) }}
+                    onDoubleClick={() => { if (active) setRenaming(true) }}
+                    className={[
+                      'flex h-full w-full min-w-0 items-center gap-2 px-3 text-left text-xs font-medium transition-colors',
+                      active ? 'text-zinc-50' : 'text-zinc-400 hover:text-zinc-200',
+                    ].join(' ')}
+                  >
+                    {active && (
+                      <span
+                        className="size-1.5 shrink-0 rounded-full"
+                        style={{ background: 'var(--pf-accent)' }}
+                        aria-hidden
+                      />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{proj.name || 'Untitled'}</span>
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          )
+        })}
       </div>
+      <Tooltip content="New project">
+        <button
+          type="button"
+          aria-label="New project"
+          onClick={p.onNew}
+          className="mb-1 ml-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800/80 hover:text-zinc-100"
+        >
+          <PlusIcon className="size-3.5" aria-hidden />
+        </button>
+      </Tooltip>
     </div>
+  )
+
+  const projectTabs = (
+    <div
+      className="flex min-w-0 max-w-[min(40vw,14rem)] items-center gap-0.5 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-0.5"
+      role="tablist"
+      aria-label="Projects"
+    >
+      {p.projects.map((proj) => {
+        const active = proj.id === p.currentId
+        return (
+          <Tooltip key={proj.id} content={proj.name}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={active ? 'project-tab-active' : undefined}
+              onClick={() => { if (!active) p.onOpen(proj.id) }}
+              className={[
+                'max-w-[6.5rem] shrink-0 truncate rounded-md px-2 py-1 text-left text-[11px] font-medium transition-colors',
+                active ? 'pf-segment-active ring-1' : 'text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200',
+              ].join(' ')}
+            >
+              {proj.name || 'Untitled'}
+            </button>
+          </Tooltip>
+        )
+      })}
+    </div>
+  )
+
+  const nameInput = (
+    <Input
+      aria-label="Project name"
+      size="sm"
+      value={draftName}
+      maxLength={80}
+      placeholder="Untitled"
+      className="border-zinc-800! bg-zinc-950! text-[15px]! font-semibold tracking-tight text-zinc-50! shadow-none!"
+      onChange={(e: any) => setDraftName(e.target.value)}
+      onBlur={commitName}
+      onKeyDown={(e: any) => {
+        if (e.key === 'Enter') { e.preventDefault(); commitName(); (e.target as HTMLInputElement).blur() }
+        if (e.key === 'Escape') { setDraftName(current?.name ?? ''); (e.target as HTMLInputElement).blur() }
+      }}
+    />
+  )
+
+  const quietSaved = variant === 'rail' && (st.status === 'saved' || st.status === 'idle')
+  const statusEl = quietSaved ? (
+    <span
+      data-testid="save-status"
+      className="inline-flex shrink-0 items-center gap-1.5 px-1.5 text-[11px] font-medium text-zinc-400"
+    >
+      <span className="size-1.5 rounded-full bg-emerald-500/90" aria-hidden />
+      {LABEL[st.status]}
+    </span>
+  ) : (
+    <Badge color={COLOR[st.status]} data-testid="save-status">{LABEL[st.status]}</Badge>
+  )
+
+  const actions = (
+    <>
+      {statusEl}
+      <Dropdown>
+        <Dropdown.Trigger>
+          <Button size="sm" variant="ghost" square aria-label="Project actions">•••</Button>
+        </Dropdown.Trigger>
+        <Dropdown.Menu>
+          {variant === 'rail' && (
+            <Dropdown.Item onClick={() => setRenaming(true)}>
+              Rename project
+            </Dropdown.Item>
+          )}
+          <Dropdown.Item
+            onClick={() => {
+              refreshMigratePreview()
+              setMigrateOpen(true)
+            }}
+          >
+            Tune up email project…
+          </Dropdown.Item>
+          <Dropdown.Item variant="danger" onClick={() => setDeleting(true)}>Delete project…</Dropdown.Item>
+        </Dropdown.Menu>
+      </Dropdown>
+      <AccountMenu user={p.user} onSignOut={p.onSignOut} onApiKey={() => setKeyOpen(true)} />
+    </>
+  )
+
+  const chrome =
+    variant === 'rail' ? (
+      <div className="flex h-full min-w-0 flex-1 items-end justify-between gap-3">
+        {browserTabs}
+        <div className="flex h-full shrink-0 items-center gap-1">{actions}</div>
+      </div>
+    ) : (
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-1">
+          <div className="min-w-0 flex-1">{projectTabs}</div>
+          <Tooltip content="New project">
+            <Button size="sm" variant="ghost" square icon={PlusIcon} aria-label="New project" onClick={p.onNew} />
+          </Tooltip>
+        </div>
+        {nameInput}
+        <div className="flex items-center gap-1.5">
+          {actions}
+          <div className="flex-1" />
+        </div>
+      </div>
+    )
+
+  const conflict = st.status === 'conflict' && (
+    variant === 'rail' ? (
+      <div className="pointer-events-auto absolute left-[var(--pf-shell-left)] right-[var(--pf-shell-right)] top-[var(--pf-shell-content-top,64px)] z-[375] flex justify-center px-1">
+        <div className="w-full max-w-lg">
+          <Callout variant="danger" heading="Changed in another tab" text="Autosave is paused so you don't overwrite another session." actions={<Button size="sm" onClick={() => location.reload()}>Reload</Button>} />
+        </div>
+      </div>
+    ) : variant === 'panel' ? (
+      <Callout className="mt-2" variant="danger" heading="Changed in another tab" text="This project was saved elsewhere, so autosave is paused to avoid overwriting it." actions={<Button size="sm" onClick={() => location.reload()}>Reload</Button>} />
+    ) : (
+      <div className="absolute top-16 right-3 z-[400] w-80">
+        <Callout variant="danger" heading="Changed in another tab" text="This project was saved elsewhere, so autosave is paused to avoid overwriting it." actions={<Button size="sm" onClick={() => location.reload()}>Reload</Button>} />
+      </div>
+    )
   )
 
   return (
     <>
-      {p.embedded ? (
-        <div data-testid="project-bar">{chrome}</div>
+      {variant === 'rail' ? (
+        <div data-testid="project-bar" className="flex h-full min-w-0 flex-1 items-end">{chrome}</div>
+      ) : variant === 'panel' ? (
+        <div data-testid="project-bar" className="min-w-0 flex-1">{chrome}</div>
       ) : (
         <ShellCard className="absolute top-3 right-3 z-[400] px-3 py-2" data-testid="project-bar">
           {chrome}
@@ -138,15 +288,7 @@ export function ProjectBar(p: {
 
       <ApiKeyDialog open={keyOpen} onOpenChange={setKeyOpen} />
 
-      {st.status === 'conflict' && (
-        p.embedded ? (
-          <Callout className="mt-2" variant="danger" heading="Changed in another tab" text="This project was saved elsewhere, so autosave is paused to avoid overwriting it." actions={<Button size="sm" onClick={() => location.reload()}>Reload</Button>} />
-        ) : (
-          <div className="absolute top-16 right-3 z-[400] w-80">
-            <Callout variant="danger" heading="Changed in another tab" text="This project was saved elsewhere, so autosave is paused to avoid overwriting it." actions={<Button size="sm" onClick={() => location.reload()}>Reload</Button>} />
-          </div>
-        )
-      )}
+      {conflict}
 
       <Modal open={migrateOpen} onOpenChange={(o) => { setMigrateOpen(o); if (o) refreshMigratePreview() }}>
         <div className="flex max-h-[70vh] flex-col gap-3">

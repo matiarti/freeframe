@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Badge, Tooltip } from '@fluxui-dev/react'
-import { CubeIcon, RectangleStackIcon, SwatchIcon } from '@fluxui-dev/react/icons'
+import { useEffect, useRef, useState } from 'react'
+import { useEditor, useValue } from 'tldraw'
+import { Badge } from '@fluxui-dev/react'
+import { CubeIcon, EnvelopeIcon, RectangleStackIcon, SwatchIcon } from '@fluxui-dev/react/icons'
 import { APP_NAME } from './appMeta'
 import { FoundationSettings } from './FoundationPanel'
 import { LibraryPanel } from './LibraryPanel'
 import { LayersPanel } from './LayersPanel'
 import { useInspect } from './inspect'
 import { getPendingOpenComponent, useLibraryUiRev } from './libraryUi'
-import { ShellAccordion, ShellSidebar } from './shellChrome'
+import { ShellAccordion, ShellCollapsedIcon, ShellSegmentTab, ShellSidebar } from './shellChrome'
 import { PageListPanel, SidebarActionBar } from './CanvasMenuBar'
 import { CanvasToolsPanel } from './CanvasTools'
 import { EmailWorkflowPanel } from './EmailWorkflowPanel.tsx'
@@ -20,46 +21,15 @@ const tabs: { id: Tab; label: string; icon: typeof SwatchIcon }[] = [
   { id: 'layers', label: 'Layers', icon: RectangleStackIcon },
 ]
 
-function SegmentTab({
-  active,
-  label,
-  icon: Icon,
-  onClick,
-}: {
-  active: boolean
-  label: string
-  icon: typeof SwatchIcon
-  onClick: () => void
-}) {
-  return (
-    <Tooltip content={label}>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={active}
-        aria-label={label}
-        onClick={onClick}
-        className={[
-          'flex min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium transition-colors',
-          active ? 'bg-zinc-800 text-zinc-50 ring-1 ring-zinc-700' : 'text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200',
-        ].join(' ')}
-      >
-        <Icon className="size-3 shrink-0" aria-hidden />
-        <span className="truncate text-[10px] leading-none">{label}</span>
-      </button>
-    </Tooltip>
-  )
-}
-
 export function LeftShell({
   collapsed,
   onToggleCollapsed,
-  projectBar,
 }: {
   collapsed: boolean
   onToggleCollapsed: () => void
-  projectBar?: ReactNode
 }) {
+  const editor = useEditor()
+  const currentPageName = useValue('current page name', () => editor.getCurrentPage()?.name ?? 'Page', [editor])
   const [tab, setTab] = useState<Tab>('foundation')
   const frame = useInspect().frame
   const entered = useRef<string | null>(null)
@@ -74,6 +44,11 @@ export function LeftShell({
     if (getPendingOpenComponent()) setTab('library')
   }, [libRev])
 
+  const pickTab = (next: Tab) => {
+    setTab(next)
+    if (collapsed) onToggleCollapsed()
+  }
+
   return (
     <ShellSidebar
       side="left"
@@ -81,37 +56,42 @@ export function LeftShell({
       onToggleCollapsed={onToggleCollapsed}
       title={APP_NAME}
       testId="design-sidebar"
+      collapsedStrip={
+        <>
+          <ShellCollapsedIcon label="Foundation" active={tab === 'foundation'} icon={SwatchIcon} onClick={() => pickTab('foundation')} />
+          <ShellCollapsedIcon label="Library" active={tab === 'library'} icon={CubeIcon} onClick={() => pickTab('library')} />
+          <ShellCollapsedIcon label="Layers" active={tab === 'layers'} icon={RectangleStackIcon} onClick={() => pickTab('layers')} />
+          <ShellCollapsedIcon label="Email workflow" icon={EnvelopeIcon} onClick={onToggleCollapsed} />
+        </>
+      }
     >
       <SidebarActionBar />
 
-      {projectBar && (
-        <ShellAccordion title="Project" defaultOpen>
-          {projectBar}
-        </ShellAccordion>
-      )}
-
-      <ShellAccordion title="Page">
+      <ShellAccordion title="Canvas" meta={currentPageName}>
         <PageListPanel />
+        <div className="mt-2 border-t border-zinc-800/80 pt-2">
+          <CanvasToolsPanel />
+        </div>
       </ShellAccordion>
 
-      <ShellAccordion title="Design" defaultOpen bodyClassName="flex min-h-0 flex-1 flex-col">
-        <div className="mb-1 flex items-center justify-end gap-1">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-zinc-900/35 p-2">
+        <div className="mb-1.5 flex items-center gap-1">
+          <div
+            role="tablist"
+            aria-label="Design panels"
+            className="flex min-w-0 flex-1 gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5"
+          >
+            {tabs.map(({ id, label, icon }) => (
+              <ShellSegmentTab key={id} active={tab === id} label={label} icon={icon} onClick={() => setTab(id)} />
+            ))}
+          </div>
           {frame && tab !== 'layers' && (
             <button type="button" className="shrink-0" onClick={() => setTab('layers')}>
-              <Badge size="sm" color="blue" className="max-w-[9rem] truncate">
-                Frame · Layers
+              <Badge size="sm" color="blue" className="max-w-[6.5rem] truncate pf-focus-badge">
+                Layers
               </Badge>
             </button>
           )}
-        </div>
-        <div
-          role="tablist"
-          aria-label="Design panels"
-          className="mb-1.5 flex gap-0.5 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5"
-        >
-          {tabs.map(({ id, label, icon }) => (
-            <SegmentTab key={id} active={tab === id} label={label} icon={icon} onClick={() => setTab(id)} />
-          ))}
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {tab === 'foundation' && (
@@ -122,14 +102,10 @@ export function LeftShell({
           {tab === 'library' && <LibraryPanel />}
           {tab === 'layers' && <LayersPanel embedded />}
         </div>
-      </ShellAccordion>
+      </div>
 
-      <ShellAccordion title="Email">
+      <ShellAccordion title="Email" scrollable className="max-h-[min(38vh,20rem)] shrink-0">
         <EmailWorkflowPanel />
-      </ShellAccordion>
-
-      <ShellAccordion title="Tools">
-        <CanvasToolsPanel />
       </ShellAccordion>
     </ShellSidebar>
   )

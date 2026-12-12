@@ -7,6 +7,8 @@ import { ImportProvider } from './ImportDialog'
 import { LeftShell } from './LeftShell'
 import { RightShell } from './RightShell'
 import { ShellInsets } from './ShellInsets'
+import { ShellChromeVars } from './ShellChromeVars'
+import { ShellTopRail } from './ShellTopRail'
 import { useShellCollapse } from './shellCollapse'
 import { ProjectBar, type ProjectInfo } from './ProjectBar'
 import { sampleHero, samplePricing } from './samples'
@@ -44,7 +46,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [project, setOpen] = useState<SavedProject | null>(null)
   const [loadingMsg, setLoadingMsg] = useState('Loading your project…')
   const [error, setError] = useState('')
-  const { leftCollapsed, rightCollapsed, toggleLeft, toggleRight, expandRight } = useShellCollapse()
+  const { leftCollapsed, rightCollapsed, toggleLeft, toggleRight, expandRight, toggleZen } = useShellCollapse()
 
   const open = useCallback(async (id: string, opts?: { keepMounted?: boolean }) => {
     if (engine.hasEditor) await engine.flush().catch(() => {})
@@ -103,6 +105,19 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     return () => { u1(); u2() }
   }, [user.id])
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return
+      if (e.key === '\\' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        toggleZen()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [toggleZen])
+
   const onMount = useCallback((editor: Editor) => {
     editor.user.updateUserPreferences({ colorScheme: 'system' })
     if (import.meta.env.DEV) { (window as any).__editor = editor; (window as any).__logos = logos; (window as any).__engine = engine; (window as any).__tokens = tokenStore; (window as any).__assets = assetStore }
@@ -141,25 +156,23 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     <div className="pf-workspace dark fixed inset-0 bg-zinc-950">
       {project ? (
         <Tldraw key={project.id} shapeUtils={shapeUtils} components={tldrawComponents} options={tldrawOptions} onMount={onMount}>
+          <ShellChromeVars />
           <ShellInsets leftCollapsed={leftCollapsed} rightCollapsed={rightCollapsed} />
-          <ImportProvider>
-            <LeftShell
-              collapsed={leftCollapsed}
-              onToggleCollapsed={toggleLeft}
-              projectBar={
-                <ProjectBar
-                  embedded
-                  user={user}
-                  projects={projects}
-                  currentId={project.id}
-                  onOpen={open}
-                  onNew={create}
-                  onRename={rename}
-                  onDelete={remove}
-                  onSignOut={signOut}
-                />
-              }
+          <ShellTopRail>
+            <ProjectBar
+              variant="rail"
+              user={user}
+              projects={projects}
+              currentId={project.id}
+              onOpen={open}
+              onNew={create}
+              onRename={rename}
+              onDelete={remove}
+              onSignOut={signOut}
             />
+          </ShellTopRail>
+          <ImportProvider>
+            <LeftShell collapsed={leftCollapsed} onToggleCollapsed={toggleLeft} />
             <RightShell
               collapsed={rightCollapsed}
               onToggleCollapsed={toggleRight}

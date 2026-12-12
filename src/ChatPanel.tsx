@@ -239,9 +239,31 @@ export function ChatPanel({ projectId, embedded, bare }: { projectId: string; em
             <Callout variant="warning" heading="Add your API key" text="Chats use your Anthropic account." actions={<Button size="sm" onClick={() => window.dispatchEvent(new Event(OPEN_KEY))}>Add API key</Button>} />
           )}
           {messages.length === 0 && !busy && (
-            <Text size="sm" variant="subtle" className="text-center text-zinc-500">
-              Select a frame and ask for changes, or describe a new screen.
-            </Text>
+            <div className="space-y-2.5 px-0.5">
+              <Text size="sm" variant="subtle" className="text-center text-zinc-500">
+                Select a frame, or start with a prompt below.
+              </Text>
+              <div className="flex flex-col gap-1.5">
+                {[
+                  'Create a hero section with headline, subcopy, and primary CTA',
+                  'Add an email template with preheader, body, and footer links',
+                  'Apply Foundation colors to the selected frame',
+                ].map((hint) => (
+                  <button
+                    key={hint}
+                    type="button"
+                    className="rounded-lg border border-zinc-800 bg-zinc-950/80 px-2.5 py-2 text-left text-[11px] leading-snug text-zinc-400 transition-colors hover:border-[color-mix(in_srgb,var(--pf-accent)_35%,#3f3f46)] hover:bg-zinc-900 hover:text-zinc-200"
+                    onClick={() => {
+                      setText(hint)
+                      composer.current?.focus()
+                      resizeComposer(composer.current)
+                    }}
+                  >
+                    {hint}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
           {messages.map((m) => {
             if (m.role === 'user') return <UserBubble key={m.id} text={m.text} />
