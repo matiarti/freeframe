@@ -97,7 +97,8 @@ The Vite build is static; **auth, projects, chat, and settings need the Node API
    - `PUBLIC_URL` = `https://your-deployment.vercel.app` (must match the site you open; used for OAuth callbacks).
    - **Do not set `ANTHROPIC_API_KEY` on Vercel** — production always requires each user to add their own key (Account menu → API key).
    - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` and/or `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`, with provider callback URLs like `https://your-deployment.vercel.app/api/auth/callback/google`.
-   - `SECRETS_KEY` = a long random string (encrypts stored user API keys; must stay stable across deploys).
+   - `SECRETS_KEY` = a long random string (**required** — signs login cookies and encrypts user API keys; must stay stable across deploys).
+   - Optional but recommended: `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` (LibSQL) so projects and settings persist across serverless instances (without this, sign-in works but data may not stick between requests).
 3. Redeploy after changing env vars.
 
 **Limitations on Vercel:** the SQLite database lives under `/tmp` (not durable across all instances). Live **browser** capture needs Chrome and WebSockets on a long-running machine—use `npm run dev` locally or a VM for that workflow.

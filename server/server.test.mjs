@@ -175,6 +175,20 @@ const lo = await call('POST', '/api/auth/logout', { cookie: alice.cookie, body: 
 assert.match(lo.headers.getSetCookie().join(), /pf_session=; .*Max-Age=0/)
 assert.equal((await call('GET', '/api/me', { cookie: alice.cookie })).status, 401, 'session is dead server-side')
 
+// ---- Vercel: signed session cookie (no shared SQLite between lambdas) ----
+{
+  const prev = { VERCEL: process.env.VERCEL, SECRETS_KEY: process.env.SECRETS_KEY }
+  process.env.VERCEL = '1'
+  process.env.SECRETS_KEY = 'unit-test-signing-key'
+  const { cookie } = await signIn('alice')
+  assert.match(cookie || '', /^pf_session=v1\./, 'signed session cookie on Vercel')
+  const me = await (await call('GET', '/api/me', { cookie })).json()
+  assert.equal(me.user?.name, 'Alice Tester', '/api/me trusts signed cookie')
+  Object.assign(process.env, prev)
+  if (!prev.VERCEL) delete process.env.VERCEL
+  if (!prev.SECRETS_KEY) delete process.env.SECRETS_KEY
+}
+
 // ---- Vercel: production alias vs deployment hostname ----
 {
   const prev = { VERCEL: process.env.VERCEL, PUBLIC_URL: process.env.PUBLIC_URL, VERCEL_URL: process.env.VERCEL_URL }

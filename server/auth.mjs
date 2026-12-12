@@ -1,6 +1,7 @@
 // OAuth 2.0 authorization-code login (Google, GitHub) with PKCE + state, then our own opaque session cookie.
 // We keep only the profile we need; the provider's access token is used once and discarded.
 import crypto from 'node:crypto'
+import { issueSessionCookie, userFromSessionCookie, useSignedSessions } from './sessionCookie.mjs'
 
 export const COOKIE = 'pf_session'
 const OAUTH_COOKIE = 'pf_oauth'
@@ -95,7 +96,23 @@ export function createAuth({ db, mock, getPublicUrl, getMockBase }) {
       }
     },
 
-    userFromRequest: (req) => db.userForToken(parseCookies(req.headers.cookie)[COOKIE]),
+    userFromRequest(req) {
+      const raw = parseCookies(req.headers.cookie)[COOKIE]
+      if (!raw) return null
+      if (useSignedSessions()) {
+        const u = userFromSessionCookie(raw)
+        if (u) {
+          return db.upsertUser({
+            provider: u.provider,
+            providerId: u.providerId,
+            email: u.email,
+            name: u.name,
+            avatar: u.avatar,
+          })
+        }
+      }
+      return db.userForToken(raw)
+    },
 
     login(req, res, id) {
       const cfg = config(id)
@@ -106,11 +123,11 @@ export function createAuth({ db, mock, getPublicUrl, getMockBase }) {
         client_id: cfg.client.id, redirect_uri: redirectUri(id), response_type: 'code', scope: cfg.scope, state,
         code_challenge: b64url(sha256(verifier)), code_challenge_method: 'S256', ...cfg.extra,
       }).toString()
-      redirect(res, u.toString(), { 'set-cookie': cookie(OAUTH_COOKIE, `${id}.${state}.${verifier}`, { maxAge: 600, path: '/api/auth', secure: secure() }) })
+      redirect(res, u.toString(), { 'set-cookie': cookie(OAUTH_COOKIE, `${id}.${state}.${verifier}`, { maxAge: 600, path: '/', secure: secure() }) })
     },
 
     async callback(req, res, id, url) {
-      const clear = cookie(OAUTH_COOKIE, '', { maxAge: 0, path: '/api/auth', secure: secure() })
+      const clear = cookie(OAUTH_COOKIE, '', { maxAge: 0, path: '/', secure: secure() })
       const fail = (code) => redirect(res, `/?auth_error=${code}`, { 'set-cookie': clear })
       try {
         const cfg = config(id)
@@ -131,7 +148,7 @@ export function createAuth({ db, mock, getPublicUrl, getMockBase }) {
         if (!emailAllowed(profile)) return fail('not_allowed')
 
         const user = db.upsertUser({ provider: id, ...profile })
-        const token = db.createSession(user.id)
+        const token = useSignedSessions() ? issueSessionCookie(user) : db.createSession(user.id)
         redirect(res, '/', { 'set-cookie': [clear, cookie(COOKIE, token, { maxAge: 30 * 24 * 3600, secure: secure() })] })
       } catch (e) {
         console.error('[auth] sign-in failed:', e.message)
@@ -140,7 +157,8 @@ export function createAuth({ db, mock, getPublicUrl, getMockBase }) {
     },
 
     logout(req, res) {
-      db.deleteSession(parseCookies(req.headers.cookie)[COOKIE])
+      const raw = parseCookies(req.headers.cookie)[COOKIE]
+      if (raw && !raw.startsWith('v1.')) db.deleteSession(raw)
       res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': cookie(COOKIE, '', { maxAge: 0, secure: secure() }) })
       res.end('{"ok":true}')
     },

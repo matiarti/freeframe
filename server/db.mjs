@@ -5,6 +5,7 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { stableUserId } from './userId.mjs'
 
 const MAX_PROJECTS_PER_USER = 100
 export const MAX_PROJECT_BYTES = 60_000_000
@@ -78,10 +79,11 @@ export function openDb(file = ':memory:') {
 
     upsertUser({ provider, providerId, email, name, avatar }) {
       const t = now()
-      const found = q.userByProvider.get(provider, String(providerId))
+      const pid = String(providerId)
+      const found = q.userByProvider.get(provider, pid)
       if (found) { q.touchUser.run(email ?? null, name ?? null, avatar ?? null, t, found.id); return q.userById.get(found.id) }
-      const id = crypto.randomUUID()
-      q.insertUser.run(id, provider, String(providerId), email ?? null, name ?? null, avatar ?? null, t, t)
+      const id = stableUserId(provider, pid)
+      q.insertUser.run(id, provider, pid, email ?? null, name ?? null, avatar ?? null, t, t)
       return q.userById.get(id)
     },
 
