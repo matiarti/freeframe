@@ -16,13 +16,22 @@ let ws: WebSocket | null = null
 let selfId = ''
 let projectId = ''
 const peers = new Map<string, CollabPeer>()
+const EMPTY_PEERS: CollabPeer[] = []
+let peersSnapshot: readonly CollabPeer[] = EMPTY_PEERS
 const listeners = new Set<PeerListener>()
+
+function syncPeersSnapshot() {
+  peersSnapshot = peers.size ? [...peers.values()] : EMPTY_PEERS
+}
 let editor: Editor | null = null
 let offStore: (() => void) | undefined
 let offTick: ReturnType<typeof setInterval> | undefined
 let applyingRemote = false
 
-function emit() { listeners.forEach((l) => l()) }
+function emit() {
+  syncPeersSnapshot()
+  listeners.forEach((l) => l())
+}
 
 function send(msg: object) {
   if (ws?.readyState === 1) ws.send(JSON.stringify(msg))
@@ -33,8 +42,12 @@ export function subscribePeers(l: PeerListener) {
   return () => { listeners.delete(l) }
 }
 
-export function getCollabPeers(): CollabPeer[] {
-  return [...peers.values()]
+export function getCollabPeers(): readonly CollabPeer[] {
+  return peersSnapshot
+}
+
+export function getCollabPeersServerSnapshot(): readonly CollabPeer[] {
+  return EMPTY_PEERS
 }
 
 export function getCollabSelfId() {
@@ -51,6 +64,7 @@ export function disconnectCollab() {
   selfId = ''
   projectId = ''
   peers.clear()
+  syncPeersSnapshot()
   editor = null
   emit()
 }

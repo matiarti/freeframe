@@ -17,7 +17,7 @@ import { flushUserFoundation } from './userFoundation'
 import { AccountMenu, type User } from './Auth'
 import { ApiKeyDialog, OPEN_KEY } from './ApiKey'
 import { ShareProjectModal } from './ShareProject'
-import { getCollabPeers, subscribePeers } from './collab'
+import { getCollabPeers, getCollabPeersServerSnapshot, subscribePeers } from './collab'
 
 export type ProjectInfo = { id: string; name: string }
 
@@ -80,7 +80,7 @@ export function ProjectBar(p: {
   const [importError, setImportError] = useState('')
   const [localBackupAt, setLocalBackupAt] = useState<number | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
-  const collabPeers = useSyncExternalStore(subscribePeers, getCollabPeers)
+  const collabPeers = useSyncExternalStore(subscribePeers, getCollabPeers, getCollabPeersServerSnapshot)
   const importInputRef = useRef<HTMLInputElement>(null)
   const editor = useEditor()
 

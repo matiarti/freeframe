@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from 'react'
 import { useEditor, useValue } from 'tldraw'
-import { getCollabPeers, getCollabSelfId, subscribePeers } from './collab'
+import { getCollabPeers, getCollabPeersServerSnapshot, getCollabSelfId, subscribePeers } from './collab'
 
 export function CollabCursors() {
   const editor = useEditor()
   const pageId = useValue('page', () => editor.getCurrentPageId(), [editor])
-  const peers = useSyncExternalStore(subscribePeers, getCollabPeers)
+  const peers = useSyncExternalStore(subscribePeers, getCollabPeers, getCollabPeersServerSnapshot)
   const selfId = getCollabSelfId()
 
   return (
