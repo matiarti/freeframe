@@ -155,7 +155,14 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   return (
     <div className="pf-workspace dark fixed inset-0 bg-zinc-950">
       {project ? (
-        <Tldraw key={project.id} shapeUtils={shapeUtils} components={tldrawComponents} options={tldrawOptions} onMount={onMount}>
+        <Tldraw
+          key={project.id}
+          licenseKey={import.meta.env.VITE_TLDRAW_LICENSE_KEY}
+          shapeUtils={shapeUtils}
+          components={tldrawComponents}
+          options={tldrawOptions}
+          onMount={onMount}
+        >
           <ShellChromeVars />
           <ShellInsets leftCollapsed={leftCollapsed} rightCollapsed={rightCollapsed} />
           <ShellTopRail>

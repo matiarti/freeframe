@@ -128,7 +128,7 @@ function fontAwesomeSelfHosted(): boolean {
 }
 
 export function fontAwesomeHeadTags(): string {
-  if (fontAwesomeSelfHosted() || (fontAwesomeUsesPro() && !fontAwesomeKitId())) {
+  if (fontAwesomeSelfHosted()) {
     return FA_PRO_CSS.map(
       (href) => `<link rel="stylesheet" href="${href}" crossorigin="anonymous">`,
     ).join('')

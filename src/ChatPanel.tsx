@@ -70,6 +70,7 @@ export function ChatPanel({ projectId, embedded, bare }: { projectId: string; em
     const root = chatRoot.current
     if (!root) return
     const doc = root.ownerDocument
+    if (!doc?.addEventListener) return
 
     const selectionInChat = () => {
       const sel = doc.getSelection()
