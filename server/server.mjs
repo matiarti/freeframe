@@ -7,6 +7,7 @@ import { Session, sessions, closeBrowser } from './browser.mjs'
 import { openDb, MAX_PROJECT_BYTES } from './db.mjs'
 import { createAuth, createMockIdp } from './auth.mjs'
 import { createVault } from './vault.mjs'
+import { isCrmAdmin, LEAD_STAGES, mapLeadRow } from './crm.mjs'
 
 // This process can spend your API budget and drive a Chrome that is logged in to your accounts.
 // So: listen on loopback only, refuse any request that a web page on another origin could have caused,
@@ -166,7 +167,36 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
       // ---- everything below needs a signed-in user ----
       const user = await auth.userFromRequest(req)
       if (!user) return send(res, 401, { error: 'sign in required' })
-      if (req.method === 'GET' && path === '/api/me') return send(res, 200, { user })
+      if (req.method === 'GET' && path === '/api/me') return send(res, 200, { user, crmAdmin: isCrmAdmin(user, { mock }) })
+      const crmDenied = () => send(res, 403, { error: 'CRM access denied. Set CRM_ADMIN_EMAILS in the server environment.' })
+      if (path === '/api/crm/dashboard' && req.method === 'GET') {
+        if (!isCrmAdmin(user, { mock })) return crmDenied()
+        return send(res, 200, await db.getCrmDashboard())
+      }
+      if (path === '/api/crm/leads') {
+        if (!isCrmAdmin(user, { mock })) return crmDenied()
+        if (req.method === 'POST') {
+          const b = await readJson(req, 50_000)
+          const lead = await db.createLead(b)
+          if (!lead) return send(res, 400, { error: 'Valid email required' })
+          return send(res, 201, { lead: mapLeadRow(lead) })
+        }
+      }
+      if ((m = /^\/api\/crm\/leads\/([^/]+)$/.exec(path))) {
+        if (!isCrmAdmin(user, { mock })) return crmDenied()
+        const leadId = m[1]
+        if (!UUID.test(leadId)) return send(res, 404, { error: 'not found' })
+        if (req.method === 'PATCH') {
+          const b = await readJson(req, 50_000)
+          if (b.stage != null && !LEAD_STAGES.includes(b.stage)) return send(res, 400, { error: 'Invalid stage' })
+          const lead = await db.updateLead(leadId, b)
+          if (!lead) return send(res, 404, { error: 'not found' })
+          return send(res, 200, { lead: mapLeadRow(lead) })
+        }
+        if (req.method === 'DELETE') {
+          return (await db.deleteLead(leadId)) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not found' })
+        }
+      }
 
       // each user can bring their own Anthropic API key: their chats then use (and bill) their own account. Never sent back.
       if (path === '/api/settings/key') {

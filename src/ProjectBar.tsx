@@ -28,6 +28,7 @@ export function ProjectBar(p: {
   onOpen: (id: string) => void; onNew: () => void
   onRename: (id: string, name: string) => void; onDelete: (id: string) => void; onReorder?: (ids: string[]) => void
   onSignOut: () => void
+  crmAdmin?: boolean
   onImportFp?: (file: File) => Promise<void>
   /** @deprecated use variant */
   embedded?: boolean
@@ -396,7 +397,7 @@ export function ProjectBar(p: {
           <Dropdown.Item variant="danger" onClick={() => setDeletingId(p.currentId)}>Delete project…</Dropdown.Item>
         </Dropdown.Menu>
       </Dropdown>
-      <AccountMenu user={p.user} onSignOut={p.onSignOut} onApiKey={() => setKeyOpen(true)} />
+      <AccountMenu user={p.user} onSignOut={p.onSignOut} onApiKey={() => setKeyOpen(true)} crmAdmin={p.crmAdmin} />
     </>
   )
 

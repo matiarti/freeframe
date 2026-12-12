@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { stableUserId } from './userId.mjs'
 import { MAX_PROJECTS_PER_USER } from './db-core.mjs'
+import { CRM_SCHEMA, buildCrmSnapshot, LEAD_STAGES } from './crm.mjs'
 
 const gz = (obj) => gzipSync(Buffer.from(JSON.stringify(obj ?? null)))
 const ungz = (buf) => {
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS user_foundation (
   foundation BLOB, brand BLOB, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS projects_user ON projects (user_id, updated_at DESC);
+${CRM_SCHEMA}
 `
 
 async function migrate(client) {
@@ -211,6 +213,53 @@ export async function openTursoDb(url, authToken) {
               ON CONFLICT(user_id) DO UPDATE SET foundation = excluded.foundation, brand = excluded.brand, updated_at = excluded.updated_at`,
         args: [userId, gz(foundation ?? null), gz(brand ?? null), now()],
       })
+    },
+
+    async getCrmDashboard() {
+      return buildCrmSnapshot({
+        get: async (sql, ...args) => rowsOf(await client.execute({ sql, args }))[0],
+        all: async (sql, ...args) => rowsOf(await client.execute({ sql, args })),
+      })
+    },
+
+    async createLead({ email, name, company, stage, notes }) {
+      const st = LEAD_STAGES.includes(stage) ? stage : 'lead'
+      const id = crypto.randomUUID()
+      const t = now()
+      const em = String(email || '').trim().toLowerCase()
+      if (!em || !em.includes('@')) return null
+      await client.execute({
+        sql: 'INSERT INTO crm_leads (id, email, name, company, stage, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)',
+        args: [id, em, name ? String(name).slice(0, 120) : null, company ? String(company).slice(0, 120) : null, st, notes ? String(notes).slice(0, 4000) : null, t, t],
+      })
+      return rowsOf(await client.execute({ sql: 'SELECT id, email, name, company, stage, notes, created_at, updated_at FROM crm_leads WHERE id = ?', args: [id] }))[0]
+    },
+
+    async updateLead(id, { email, name, company, stage, notes }) {
+      const cur = rowsOf(await client.execute({ sql: 'SELECT id, email, name, company, stage, notes, created_at, updated_at FROM crm_leads WHERE id = ?', args: [id] }))[0]
+      if (!cur) return null
+      const st = stage && LEAD_STAGES.includes(stage) ? stage : cur.stage
+      const em = email != null ? String(email).trim().toLowerCase() : cur.email
+      if (!em || !em.includes('@')) return null
+      const t = now()
+      await client.execute({
+        sql: 'UPDATE crm_leads SET email = ?, name = ?, company = ?, stage = ?, notes = ?, updated_at = ? WHERE id = ?',
+        args: [
+          em,
+          name != null ? (String(name).slice(0, 120) || null) : cur.name,
+          company != null ? (String(company).slice(0, 120) || null) : cur.company,
+          st,
+          notes != null ? (String(notes).slice(0, 4000) || null) : cur.notes,
+          t,
+          id,
+        ],
+      })
+      return rowsOf(await client.execute({ sql: 'SELECT id, email, name, company, stage, notes, created_at, updated_at FROM crm_leads WHERE id = ?', args: [id] }))[0]
+    },
+
+    async deleteLead(id) {
+      const r = await client.execute({ sql: 'DELETE FROM crm_leads WHERE id = ?', args: [id] })
+      return r.rowsAffected > 0
     },
   }
 }

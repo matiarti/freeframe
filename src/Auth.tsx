@@ -20,7 +20,11 @@ const ERRORS: Record<string, string> = {
 /** undefined = still loading, null = signed out. */
 export function useMe() {
   const [user, setUser] = useState<User | null | undefined>(undefined)
-  const load = useCallback(() => api<{ user: User }>('/api/me').then((r) => setUser(r?.user?.id ? r.user : null), () => setUser(null)), [])
+  const [crmAdmin, setCrmAdmin] = useState(false)
+  const load = useCallback(() => api<{ user: User; crmAdmin?: boolean }>('/api/me').then((r) => {
+    setUser(r?.user?.id ? r.user : null)
+    setCrmAdmin(!!r?.crmAdmin)
+  }, () => { setUser(null); setCrmAdmin(false) }), [])
   useEffect(() => {
     load()
     const stuck = window.setTimeout(() => setUser((u) => (u === undefined ? null : u)), 14_000)
@@ -28,7 +32,7 @@ export function useMe() {
     window.addEventListener(SIGNED_OUT, out)
     return () => { window.clearTimeout(stuck); window.removeEventListener(SIGNED_OUT, out) }
   }, [load])
-  return { user, setUser }
+  return { user, setUser, crmAdmin }
 }
 
 export function LoginScreen() {
@@ -82,7 +86,7 @@ export function LoginScreen() {
   )
 }
 
-export function AccountMenu({ user, onSignOut, onApiKey }: { user: User; onSignOut: () => void; onApiKey: () => void }) {
+export function AccountMenu({ user, onSignOut, onApiKey, crmAdmin }: { user: User; onSignOut: () => void; onApiKey: () => void; crmAdmin?: boolean }) {
   return (
     <Dropdown>
       <Dropdown.Trigger>
@@ -93,6 +97,7 @@ export function AccountMenu({ user, onSignOut, onApiKey }: { user: User; onSignO
       <Dropdown.Menu>
         <Dropdown.Heading>{user.name}{user.email ? ` · ${user.email}` : ''}</Dropdown.Heading>
         <Dropdown.Separator />
+        {crmAdmin && <Dropdown.Item onClick={() => { location.hash = '#/crm' }}>Metrics & CRM</Dropdown.Item>}
         <Dropdown.Item onClick={onApiKey}>API key…</Dropdown.Item>
         <Dropdown.Item onClick={onSignOut}>Sign out</Dropdown.Item>
       </Dropdown.Menu>

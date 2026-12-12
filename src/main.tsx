@@ -2,11 +2,24 @@ import { createRoot } from 'react-dom/client'
 import { FluxProvider, Skeleton, Text } from '@fluxui-dev/react'
 import 'tldraw/tldraw.css'
 import './index.css'
+import { useEffect, useState } from 'react'
 import { LoginScreen, useMe } from './Auth'
+import { CrmDashboard } from './Crm'
 import { Workspace } from './Workspace'
 
+function useAppRoute() {
+  const [hash, setHash] = useState(() => location.hash)
+  useEffect(() => {
+    const on = () => setHash(location.hash)
+    window.addEventListener('hashchange', on)
+    return () => window.removeEventListener('hashchange', on)
+  }, [])
+  return hash
+}
+
 function Root() {
-  const { user, setUser } = useMe()
+  const { user, setUser, crmAdmin } = useMe()
+  const route = useAppRoute()
   if (user === undefined) {
     return (
       <div className="fixed inset-0 flex flex-col items-center justify-center gap-3 p-6 bg-zinc-100 dark:bg-zinc-950">
@@ -16,7 +29,8 @@ function Root() {
     )
   }
   if (!user) return <LoginScreen />
-  return <Workspace key={user.id} user={user} onSignOut={() => setUser(null)} />
+  if (route === '#/crm') return <CrmDashboard user={user} crmAdmin={crmAdmin} onSignOut={() => setUser(null)} />
+  return <Workspace key={user.id} user={user} crmAdmin={crmAdmin} onSignOut={() => setUser(null)} />
 }
 
 createRoot(document.getElementById('root')!).render(<FluxProvider><Root /></FluxProvider>)

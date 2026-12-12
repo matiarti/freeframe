@@ -8,6 +8,7 @@ import path from 'node:path'
 import { stableUserId } from './userId.mjs'
 import { MAX_PROJECTS_PER_USER, MAX_PROJECT_BYTES } from './db-core.mjs'
 import { openTursoDb } from './db-libsql.mjs'
+import { CRM_SCHEMA, buildCrmSnapshot, LEAD_STAGES } from './crm.mjs'
 
 export { MAX_PROJECT_BYTES, MAX_PROJECTS_PER_USER }
 
@@ -44,6 +45,7 @@ function openSqliteDb(file = ':memory:') {
       foundation BLOB, brand BLOB, updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS projects_user ON projects (user_id, updated_at DESC);
+    ${CRM_SCHEMA.split(';').map((s) => s.trim()).filter(Boolean).join(';\n    ')};
   `)
   const q = {
     userByProvider: db.prepare('SELECT * FROM users WHERE provider = ? AND provider_id = ?'),
@@ -72,6 +74,11 @@ function openSqliteDb(file = ':memory:') {
       INSERT INTO user_foundation (user_id, foundation, brand, updated_at) VALUES (?,?,?,?)
       ON CONFLICT(user_id) DO UPDATE SET foundation = excluded.foundation, brand = excluded.brand, updated_at = excluded.updated_at
     `),
+    listLeads: db.prepare('SELECT id, email, name, company, stage, notes, created_at, updated_at FROM crm_leads ORDER BY updated_at DESC'),
+    getLead: db.prepare('SELECT id, email, name, company, stage, notes, created_at, updated_at FROM crm_leads WHERE id = ?'),
+    insertLead: db.prepare('INSERT INTO crm_leads (id, email, name, company, stage, notes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)'),
+    updateLead: db.prepare('UPDATE crm_leads SET email = ?, name = ?, company = ?, stage = ?, notes = ?, updated_at = ? WHERE id = ?'),
+    delLead: db.prepare('DELETE FROM crm_leads WHERE id = ?'),
   }
 
   return {
@@ -132,6 +139,36 @@ function openSqliteDb(file = ':memory:') {
     setUserFoundation(userId, { foundation, brand }) {
       q.setFoundation.run(userId, gz(foundation ?? null), gz(brand ?? null), now())
     },
+
+    async getCrmDashboard() {
+      return buildCrmSnapshot({
+        get: (sql, ...args) => db.prepare(sql).get(...args),
+        all: (sql, ...args) => db.prepare(sql).all(...args),
+      })
+    },
+
+    createLead({ email, name, company, stage, notes }) {
+      const st = LEAD_STAGES.includes(stage) ? stage : 'lead'
+      const id = crypto.randomUUID()
+      const t = now()
+      const em = String(email || '').trim().toLowerCase()
+      if (!em || !em.includes('@')) return null
+      q.insertLead.run(id, em, name ? String(name).slice(0, 120) : null, company ? String(company).slice(0, 120) : null, st, notes ? String(notes).slice(0, 4000) : null, t, t)
+      return q.getLead.get(id)
+    },
+
+    updateLead(id, { email, name, company, stage, notes }) {
+      const cur = q.getLead.get(id)
+      if (!cur) return null
+      const st = stage && LEAD_STAGES.includes(stage) ? stage : cur.stage
+      const em = email != null ? String(email).trim().toLowerCase() : cur.email
+      if (!em || !em.includes('@')) return null
+      const t = now()
+      q.updateLead.run(em, name != null ? (String(name).slice(0, 120) || null) : cur.name, company != null ? (String(company).slice(0, 120) || null) : cur.company, st, notes != null ? (String(notes).slice(0, 4000) || null) : cur.notes, t, id)
+      return q.getLead.get(id)
+    },
+
+    deleteLead: (id) => q.delLead.run(id).changes > 0,
   }
 }
 
@@ -159,6 +196,10 @@ function wrapAsync(store) {
     deleteUserKey: wrap(store.deleteUserKey),
     getUserFoundation: wrap(store.getUserFoundation),
     setUserFoundation: wrap(store.setUserFoundation),
+    getCrmDashboard: wrap(store.getCrmDashboard),
+    createLead: wrap(store.createLead),
+    updateLead: wrap(store.updateLead),
+    deleteLead: wrap(store.deleteLead),
   }
 }
 

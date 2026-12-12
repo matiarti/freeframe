@@ -62,7 +62,7 @@ function resolveTldrawLicenseKey() {
   return String(import.meta.env.VITE_TLDRAW_LICENSE_KEY || '').trim()
 }
 
-export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?: boolean; onSignOut: () => void }) {
   const [projects, setProjects] = useState<ProjectInfo[]>([])
   const [project, setOpen] = useState<SavedProject | null>(null)
   const [loadingMsg, setLoadingMsg] = useState('Loading your project…')
@@ -344,6 +344,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               onDelete={remove}
               onReorder={reorderProjects}
               onSignOut={signOut}
+              crmAdmin={crmAdmin}
               onImportFp={importFp}
             />
           </ShellTopRail>
