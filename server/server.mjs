@@ -146,6 +146,11 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
       if (req.method === 'GET' && path === '/api/health') {
         const lk = (process.env.TLDRAW_LICENSE_KEY || process.env.VITE_TLDRAW_LICENSE_KEY || '').trim()
         const persistentDb = db.driver === 'libsql' || !!(process.env.TURSO_DATABASE_URL || '').trim()
+        const onVercel = process.env.VERCEL === '1'
+        const storageWarning =
+          onVercel && !persistentDb
+            ? 'Projects are not persisted on this deployment. Add TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel → Settings → Environment Variables, then redeploy. Until then each server instance uses disposable /tmp storage.'
+            : undefined
         return send(res, 200, {
           ok: true,
           mock,
@@ -155,6 +160,7 @@ export async function startServer({ port = Number(process.env.PORT) || 8787, moc
           tldrawLicenseKey: lk || undefined,
           persistentDb,
           dbDriver: db.driver,
+          storageWarning,
         })
       }
       if (mockIdp && path.startsWith('/api/mock-idp/')) return mockIdp(req, res, url, readForm)

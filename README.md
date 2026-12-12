@@ -103,7 +103,18 @@ The Vite build is static; **auth, projects, chat, and settings need the Node API
    - Font Awesome: use the free CDN (default), or set `FA_SECRET` to your Font Awesome **Kit** id at build time. Do not set `FA_PRO=1` on Vercel unless `public/fontawesome` is in the repo or you use a kit.
 3. Redeploy after changing env vars (env vars used by Vite, including `VITE_TLDRAW_LICENSE_KEY`, are baked in at **build** time — trigger a new deployment after adding them).
 
-**Limitations on Vercel:** the SQLite database lives under `/tmp` (not durable across all instances). Live **browser** capture needs Chrome and WebSockets on a long-running machine—use `npm run dev` locally or a VM for that workflow.
+**Limitations on Vercel:** without Turso, the SQLite database lives under `/tmp` (not durable across instances or cold starts)—projects and Foundation can vanish on refresh. Live **browser** capture needs Chrome and WebSockets on a long-running machine—use `npm run dev` locally or a VM for that workflow.
+
+### Projects disappear after refresh on production
+
+This is almost always **missing Turso**, not browser session storage. Fix:
+
+1. [Create a Turso database](https://docs.turso.tech/quickstart) (`turso db create …`, then `turso db tokens create …`).
+2. In Vercel → **Settings → Environment Variables**, set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for **Production** (and Preview if you use it).
+3. **Redeploy** (env changes do not apply to old deployments).
+4. Confirm: open `https://your-app.vercel.app/api/health` — you want `"persistentDb": true`. The app shows a red banner at the top when storage is still ephemeral.
+
+Data that only ever lived on a disposable `/tmp` instance cannot be recovered after you add Turso; export `.fp` / workspace backups from a session that still has your work before switching.
 
 ## Security
 

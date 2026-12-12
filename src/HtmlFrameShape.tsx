@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { BaseBoxShapeUtil, HTMLContainer, T, TLShape, RecordProps, useEditor } from 'tldraw'
 import { Skeleton, Text } from '@fluxui-dev/react'
 import { buildSrcDoc } from './frameDoc'
+import { rewriteDeployFontAwesomeInHtml } from './fontAwesome'
 import { useTokens } from './tokens'
 import { useBrand } from './logos'
 import { useAssetVersion } from './assets'
@@ -66,7 +67,7 @@ function FrameView({ shape }: { shape: HtmlFrameShape }) {
     syncHeight()
   }, [html, compRev, raw, tokens.appearance, brand.logo, loading, shape.id, editor])
   const marked = annotate(html)
-  const srcDoc = raw ? marked : buildSrcDoc(marked, tokens, brand.logo)
+  const srcDoc = raw ? rewriteDeployFontAwesomeInHtml(marked) : buildSrcDoc(marked, tokens, brand.logo)
   const iframeKey = `${shape.id}:${compRev}`
   return (
     <HTMLContainer

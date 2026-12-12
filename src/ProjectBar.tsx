@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditor } from 'tldraw'
 import { Badge, Button, Callout, Dropdown, Heading, Input, Modal, Text, Tooltip } from '@fluxui-dev/react'
-import { PlusIcon, XMarkIcon } from '@fluxui-dev/react/icons'
-import { useListDragReorder } from './listDragReorder'
-import { readProjectOrder, reorderIds } from './projectOrder'
+import { PlusIcon } from '@fluxui-dev/react/icons'
+import { readProjectOrder } from './projectOrder'
+import { ProjectsFlyout } from './ProjectsFlyout'
 import { api } from './api'
 import { htmlFrames } from './canvas'
 import { componentStore } from './componentStore'
@@ -19,8 +19,36 @@ import { ApiKeyDialog, OPEN_KEY } from './ApiKey'
 
 export type ProjectInfo = { id: string; name: string }
 
-const LABEL = { idle: 'Saved', pending: 'Unsaved…', saving: 'Saving…', saved: 'Saved', error: 'Offline · retrying', conflict: 'Conflict' } as const
-const COLOR = { idle: 'zinc', pending: 'amber', saving: 'amber', saved: 'green', error: 'red', conflict: 'red' } as const
+const LABEL = {
+  idle: 'Saved',
+  pending: 'Unsaved…',
+  saving: 'Saving…',
+  saved: 'Saved',
+  error: 'Offline · retrying',
+  conflict: 'Conflict',
+  missing: 'Not on server',
+} as const
+const COLOR = {
+  idle: 'zinc',
+  pending: 'amber',
+  saving: 'amber',
+  saved: 'green',
+  error: 'red',
+  conflict: 'red',
+  missing: 'red',
+} as const
+
+function saveStatusLabel(st: { status: keyof typeof LABEL; message: string }) {
+  if (st.status === 'missing') return LABEL.missing
+  if (st.status === 'error') {
+    const m = st.message.toLowerCase()
+    if (m.includes('timed out') || m.includes('network')) return LABEL.error
+    if (m.includes('not found') || m.includes('(404)')) return LABEL.missing
+    if (st.message && st.message.length <= 48) return st.message
+    return 'Save failed'
+  }
+  return LABEL[st.status]
+}
 
 export function ProjectBar(p: {
   user: User; projects: ProjectInfo[]; currentId: string
@@ -30,6 +58,7 @@ export function ProjectBar(p: {
   onSignOut: () => void
   crmAdmin?: boolean
   onImportFp?: (file: File) => Promise<void>
+  onSaveAsNew?: () => Promise<void>
   /** @deprecated use variant */
   embedded?: boolean
   variant?: 'rail' | 'panel' | 'floating'
@@ -37,11 +66,9 @@ export function ProjectBar(p: {
   const st = useSyncExternalStore(engine.subscribe, engine.getState)
   const current = p.projects.find((x) => x.id === p.currentId)
   const [draftName, setDraftName] = useState(current?.name ?? '')
-  const [renaming, setRenaming] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
-  const [renamingId, setRenamingId] = useState<string | null>(null)
-  const tabStripRef = useRef<HTMLDivElement>(null)
-  const skipTabClick = useRef(false)
+  const [projectsOpen, setProjectsOpen] = useState(false)
+  const [projectsRenameId, setProjectsRenameId] = useState<string | null>(null)
   const [keyOpen, setKeyOpen] = useState(false)
   const [migrateOpen, setMigrateOpen] = useState(false)
   const [migratePreview, setMigratePreview] = useState<EmailMigrateReport | null>(null)
@@ -49,7 +76,6 @@ export function ProjectBar(p: {
   const [importBusy, setImportBusy] = useState(false)
   const [importError, setImportError] = useState('')
   const [localBackupAt, setLocalBackupAt] = useState<number | null>(null)
-  const renameInputRef = useRef<HTMLInputElement>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const editor = useEditor()
 
@@ -78,16 +104,7 @@ export function ProjectBar(p: {
 
   useEffect(() => {
     setDraftName(current?.name ?? '')
-    setRenaming(false)
   }, [p.currentId, current?.name])
-  useEffect(() => {
-    if (renaming) {
-      requestAnimationFrame(() => {
-        renameInputRef.current?.focus()
-        renameInputRef.current?.select()
-      })
-    }
-  }, [renaming])
   useEffect(() => { const o = () => setKeyOpen(true); window.addEventListener(OPEN_KEY, o); return () => window.removeEventListener(OPEN_KEY, o) }, [])
 
   const projectIds = p.projects.map((x) => x.id)
@@ -127,26 +144,9 @@ export function ProjectBar(p: {
     }
   }, [current?.name, editor, exportBusy, p.currentId, p.projects, p.user.id, p.user.name, projectIds])
 
-  const onTabReorder = useCallback(
-    (fromId: string, toId: string, where: 'before' | 'after') => {
-      if (!p.onReorder) return
-      p.onReorder(reorderIds(projectIds, fromId, toId, where))
-    },
-    [p.onReorder, projectIds],
-  )
-
-  const tabDrag = useListDragReorder({
-    containerRef: tabStripRef,
-    enabled: !!p.onReorder && p.projects.length > 1,
-    axis: 'x',
-    onDrop: onTabReorder,
-  })
-
   function commitName(forId?: string) {
-    const id = forId ?? renamingId ?? p.currentId
+    const id = forId ?? p.currentId
     const proj = p.projects.find((x) => x.id === id)
-    setRenaming(false)
-    setRenamingId(null)
     const next = draftName.trim()
     if (!next || next === proj?.name) {
       setDraftName(proj?.name ?? current?.name ?? '')
@@ -157,149 +157,24 @@ export function ProjectBar(p: {
 
   const variant = p.variant ?? (p.embedded ? 'panel' : 'floating')
 
-  const browserTabs = (
-    <div className="flex h-full min-w-0 flex-1 items-end">
-      <div
-        ref={tabStripRef}
-        className="pf-tab-strip flex h-full min-w-0 items-end overflow-x-auto px-2.5"
-        role="tablist"
-        aria-label="Projects"
-      >
-        {p.projects.map((proj) => {
-          const active = proj.id === p.currentId
-          const renamingTab = renamingId === proj.id || (active && renaming && !renamingId)
-          return (
-            <div
-              key={proj.id}
-              data-active={active ? 'true' : 'false'}
-              className={[
-                'pf-browser-tab group flex min-w-[7.5rem] max-w-[13rem] shrink-0 items-center transition-colors',
-                tabDrag.dropMarker(proj.id),
-              ].join(' ')}
-              {...tabDrag.rowProps(proj.id, !!p.onReorder && !renamingTab)}
-              onDragStart={(e) => {
-                tabDrag.rowProps(proj.id).onDragStart(e)
-                skipTabClick.current = false
-              }}
-              onDragEnd={(e) => {
-                tabDrag.rowProps(proj.id).onDragEnd()
-                skipTabClick.current = true
-              }}
-            >
-              {renamingTab ? (
-                <div className="flex w-full items-center gap-1.5 px-2.5">
-                  <span
-                    className="size-1.5 shrink-0 rounded-full"
-                    style={{ background: 'var(--pf-accent)' }}
-                    aria-hidden
-                  />
-                  <input
-                    ref={renameInputRef}
-                    aria-label="Project name"
-                    value={draftName}
-                    maxLength={80}
-                    placeholder="Untitled"
-                    className="min-w-0 flex-1 rounded bg-zinc-900 px-1 py-0.5 text-xs font-medium text-zinc-50 outline-none ring-1 ring-zinc-700"
-                    onChange={(e) => setDraftName(e.target.value)}
-                    onBlur={() => commitName(proj.id)}
-                    onKeyDown={(e) => {
-                      e.stopPropagation()
-                      if (e.key === 'Enter') { e.preventDefault(); commitName(proj.id) }
-                      if (e.key === 'Escape') { setDraftName(proj.name ?? ''); setRenaming(false); setRenamingId(null) }
-                    }}
-                  />
-                </div>
-              ) : (
-                <>
-                  <Tooltip content={`${proj.name || 'Untitled'} · Drag to reorder`}>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      data-testid={active ? 'project-tab-active' : undefined}
-                      onClick={() => {
-                        if (skipTabClick.current) { skipTabClick.current = false; return }
-                        if (!active && !p.switching) p.onOpen(proj.id)
-                      }}
-                      onDoubleClick={(e) => {
-                        e.preventDefault()
-                        setRenamingId(proj.id)
-                        setRenaming(true)
-                        setDraftName(proj.name ?? '')
-                      }}
-                      className={[
-                        'flex h-full min-w-0 flex-1 items-center gap-1.5 pl-3 pr-1 text-left text-xs font-medium transition-colors',
-                        active ? 'text-zinc-50' : 'text-zinc-400 hover:text-zinc-200',
-                      ].join(' ')}
-                    >
-                      {active && (
-                        <span
-                          className="size-1.5 shrink-0 rounded-full"
-                          style={{ background: 'var(--pf-accent)' }}
-                          aria-hidden
-                        />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{proj.name || 'Untitled'}</span>
-                    </button>
-                  </Tooltip>
-                  {!p.switching && (
-                    <Tooltip content="Close project">
-                      <button
-                        type="button"
-                        aria-label={`Delete ${proj.name || 'Untitled'}`}
-                        className="mr-1.5 flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-zinc-800 hover:text-zinc-200"
-                        onClick={(e) => { e.stopPropagation(); setDeletingId(proj.id) }}
-                      >
-                        <XMarkIcon className="size-3" aria-hidden />
-                      </button>
-                    </Tooltip>
-                  )}
-                </>
-              )}
-            </div>
-          )
-        })}
-      </div>
-      <Tooltip content="New project">
-        <button
-          type="button"
-          aria-label="New project"
-          onClick={p.onNew}
-          className="mb-1 ml-0.5 flex size-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800/80 hover:text-zinc-100"
-        >
-          <PlusIcon className="size-3.5" aria-hidden />
-        </button>
-      </Tooltip>
-    </div>
-  )
-
-  const projectTabs = (
-    <div
-      className="flex min-w-0 max-w-[min(40vw,14rem)] items-center gap-0.5 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-0.5"
-      role="tablist"
-      aria-label="Projects"
-    >
-      {p.projects.map((proj) => {
-        const active = proj.id === p.currentId
-        return (
-          <Tooltip key={proj.id} content={proj.name}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={active}
-              data-testid={active ? 'project-tab-active' : undefined}
-              onClick={() => { if (!active && !p.switching) p.onOpen(proj.id) }}
-              className={[
-                'max-w-[6.5rem] shrink-0 truncate rounded-md px-2 py-1 text-left text-[11px] font-medium transition-colors',
-                active ? 'pf-segment-active ring-1' : 'text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200',
-              ].join(' ')}
-            >
-              {proj.name || 'Untitled'}
-            </button>
-          </Tooltip>
-        )
-      })}
-    </div>
+  const projectsPicker = (
+    <ProjectsFlyout
+      trigger={variant === 'rail' ? 'rail' : 'chip'}
+      projects={p.projects}
+      currentId={p.currentId}
+      switching={p.switching}
+      open={projectsOpen}
+      onOpenChange={(o) => {
+        setProjectsOpen(o)
+        if (!o) setProjectsRenameId(null)
+      }}
+      focusRenameId={projectsRenameId}
+      onOpen={p.onOpen}
+      onNew={p.onNew}
+      onRename={p.onRename}
+      onRequestDelete={setDeletingId}
+      onReorder={p.onReorder}
+    />
   )
 
   const nameInput = (
@@ -326,10 +201,12 @@ export function ProjectBar(p: {
       className="inline-flex shrink-0 items-center gap-1.5 px-1.5 text-[11px] font-medium text-zinc-400"
     >
       <span className="size-1.5 rounded-full bg-emerald-500/90" aria-hidden />
-      {LABEL[st.status]}
+      {saveStatusLabel(st)}
     </span>
   ) : (
-    <Badge color={COLOR[st.status]} data-testid="save-status">{LABEL[st.status]}</Badge>
+    <Badge color={COLOR[st.status]} data-testid="save-status" title={st.message || undefined}>
+      {saveStatusLabel(st)}
+    </Badge>
   )
 
   const actions = (
@@ -343,9 +220,8 @@ export function ProjectBar(p: {
           {variant === 'rail' && (
             <Dropdown.Item
               onClick={() => {
-                setRenamingId(p.currentId)
-                setRenaming(true)
-                setDraftName(current?.name ?? '')
+                setProjectsRenameId(p.currentId)
+                setProjectsOpen(true)
               }}
             >
               Rename project
@@ -386,6 +262,14 @@ export function ProjectBar(p: {
             Restore browser backup…
             {localBackupAt ? ` (${new Date(localBackupAt).toLocaleString()})` : ''}
           </Dropdown.Item>
+          {st.status === 'missing' && p.onSaveAsNew ? (
+            <Dropdown.Item
+              data-testid="save-as-new-project"
+              onClick={() => void p.onSaveAsNew?.()}
+            >
+              Save as new project…
+            </Dropdown.Item>
+          ) : null}
           <Dropdown.Item
             onClick={() => {
               refreshMigratePreview()
@@ -403,14 +287,19 @@ export function ProjectBar(p: {
 
   const chrome =
     variant === 'rail' ? (
-      <div className="flex h-full min-w-0 flex-1 items-end justify-between gap-3">
-        {browserTabs}
+      <div className="flex h-full min-w-0 flex-1 items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          {projectsPicker}
+          <Tooltip content="New project">
+            <Button size="sm" variant="ghost" square icon={PlusIcon} aria-label="New project" onClick={p.onNew} />
+          </Tooltip>
+        </div>
         <div className="flex h-full shrink-0 items-center gap-1">{actions}</div>
       </div>
     ) : (
       <div className="space-y-2.5">
         <div className="flex items-center gap-1">
-          <div className="min-w-0 flex-1">{projectTabs}</div>
+          <div className="min-w-0 flex-1">{projectsPicker}</div>
           <Tooltip content="New project">
             <Button size="sm" variant="ghost" square icon={PlusIcon} aria-label="New project" onClick={p.onNew} />
           </Tooltip>
@@ -445,6 +334,49 @@ export function ProjectBar(p: {
     )
   )
 
+  const missingOnServer = st.status === 'missing' && (
+    variant === 'rail' ? (
+      <div className="pointer-events-auto absolute left-[var(--pf-shell-left)] right-[var(--pf-shell-right)] top-[var(--pf-shell-content-top,64px)] z-[375] flex justify-center px-1">
+        <div className="w-full max-w-lg">
+          <Callout
+            variant="danger"
+            heading="Project not on server"
+            text={st.message}
+            actions={
+              p.onSaveAsNew ? (
+                <>
+                  <Button size="sm" variant="ghost" onClick={() => location.reload()}>Reload</Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      void p.onSaveAsNew?.()
+                    }}
+                  >
+                    Save as new project
+                  </Button>
+                </>
+              ) : (
+                <Button size="sm" onClick={() => location.reload()}>Reload</Button>
+              )
+            }
+          />
+        </div>
+      </div>
+    ) : (
+      <Callout
+        className="mt-2"
+        variant="danger"
+        heading="Project not on server"
+        text={st.message}
+        actions={
+          p.onSaveAsNew ? (
+            <Button size="sm" onClick={() => void p.onSaveAsNew?.()}>Save as new project</Button>
+          ) : undefined
+        }
+      />
+    )
+  )
+
   const conflict = st.status === 'conflict' && (
     variant === 'rail' ? (
       <div className="pointer-events-auto absolute left-[var(--pf-shell-left)] right-[var(--pf-shell-right)] top-[var(--pf-shell-content-top,64px)] z-[375] flex justify-center px-1">
@@ -464,7 +396,7 @@ export function ProjectBar(p: {
   return (
     <>
       {variant === 'rail' ? (
-        <div data-testid="project-bar" className="flex h-full min-w-0 flex-1 items-end">{chrome}</div>
+        <div data-testid="project-bar" className="flex h-full min-w-0 flex-1 items-center">{chrome}</div>
       ) : variant === 'panel' ? (
         <div data-testid="project-bar" className="min-w-0 flex-1">{chrome}</div>
       ) : (
@@ -510,6 +442,7 @@ export function ProjectBar(p: {
       )}
 
       {switchFailed}
+      {missingOnServer}
       {conflict}
 
       <Modal open={migrateOpen} onOpenChange={(o) => { setMigrateOpen(o); if (o) refreshMigratePreview() }}>

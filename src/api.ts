@@ -4,6 +4,9 @@ export class ApiError extends Error {
 
 export const SIGNED_OUT = 'pf:signed-out'
 
+/** Chrome caps keepalive request bodies (~64KB). Larger saves must use a normal fetch before unload. */
+export const KEEPALIVE_BODY_MAX = 60_000
+
 const API_TIMEOUT_MS = 12_000
 const LONG_API_TIMEOUT_MS = 120_000
 
@@ -48,4 +51,22 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     throw new ApiError(r.status, 'Expected JSON from the API. Check that Vite is proxying /api to the backend (npm run dev starts both).')
   }
   return body as T
+}
+
+/** Best-effort save during tab teardown; ignores response and errors. */
+export function keepaliveJsonPut(path: string, body: unknown): boolean {
+  const json = JSON.stringify(body ?? {})
+  if (json.length > KEEPALIVE_BODY_MAX) return false
+  try {
+    void fetch(path, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: json,
+      keepalive: true,
+      credentials: 'same-origin',
+    }).catch(() => {})
+    return true
+  } catch {
+    return false
+  }
 }

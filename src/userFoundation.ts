@@ -1,4 +1,4 @@
-import { api } from './api'
+import { api, keepaliveJsonPut } from './api'
 import { brandStore } from './logos'
 import { defaultTokens, tokenStore, type FoundationPersist } from './tokens'
 
@@ -67,6 +67,15 @@ export async function flushUserFoundation() {
     method: 'PUT',
     body: { foundation: tokenStore.snapshot(), brand: brandStore.snapshot() },
   }).catch(() => {})
+}
+
+export function flushUserFoundationForUnload() {
+  clearTimeout(timer)
+  if (hydrating || !bootstrapped || bootstrapFailed) return
+  keepaliveJsonPut('/api/settings/foundation', {
+    foundation: tokenStore.snapshot(),
+    brand: brandStore.snapshot(),
+  })
 }
 
 export function seedFoundationFromProject(meta: { foundation?: unknown; brand?: unknown } | null | undefined) {

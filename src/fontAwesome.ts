@@ -127,6 +127,23 @@ function fontAwesomeSelfHosted(): boolean {
   }
 }
 
+/** Captured HTML from local dev may reference /fontawesome; those files are not on Vercel. */
+export function rewriteDeployFontAwesomeInHtml(html: string): string {
+  if (typeof import.meta !== 'undefined' && import.meta.env?.PROD && html.includes('/fontawesome/')) {
+    let out = html.replace(/<link[^>]+href=["']\/fontawesome\/[^"']+["'][^>]*>/gi, '')
+    const headTag = fontAwesomeHeadTags()
+    if (/<head[\s>]/i.test(out)) {
+      if (!out.includes(FONT_AWESOME_CDN) && !out.includes('kit.fontawesome.com')) {
+        out = out.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${headTag}`)
+      }
+    } else if (!out.includes(FONT_AWESOME_CDN)) {
+      out = `${headTag}${out}`
+    }
+    return out
+  }
+  return html
+}
+
 export function fontAwesomeHeadTags(): string {
   const kit = fontAwesomeKitId()
   if (kit) {

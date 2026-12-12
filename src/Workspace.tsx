@@ -33,11 +33,13 @@ import { assetStore } from './assets'
 import {
   applyImportedUserFoundation,
   flushUserFoundation,
+  flushUserFoundationForUnload,
   loadUserFoundation,
   resetUserFoundationSession,
   scheduleUserFoundationSave,
   userFoundationReady,
 } from './userFoundation'
+import { PersistentStorageBanner } from './PersistentStorageBanner'
 import { brandStore } from './logos'
 
 const shapeUtils = [HtmlFrameShapeUtil, BrowserShapeUtil, SectionShapeUtil]
@@ -212,8 +214,8 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
       }
     }
     const onLeave = () => {
-      void engine.flush()
-      void flushUserFoundation()
+      engine.flushForUnload()
+      flushUserFoundationForUnload()
     }
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', onLeave)
@@ -296,6 +298,24 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
     }
   }
 
+  const saveAsNew = useCallback(async () => {
+    const oldId = project?.id
+    try {
+      const r = await engine.recreateOnServer()
+      if (!r) return
+      setProjects((list) => {
+        const withoutOld = oldId ? list.filter((x) => x.id !== oldId) : list
+        const next = [{ id: r.id, name: r.name }, ...withoutOld.filter((x) => x.id !== r.id)]
+        writeProjectOrder(user.id, next.map((x) => x.id))
+        return next
+      })
+      try { localStorage.setItem(lastKey(user), r.id) } catch { /* ignore */ }
+      await open(r.id)
+    } catch (e: any) {
+      setSwitchError(e?.message || 'Could not save as new project')
+    }
+  }, [open, project?.id, user])
+
   async function signOut() {
     await engine.flush().catch(() => {})
     await flushUserFoundation()
@@ -318,6 +338,7 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
   }
   return (
     <div className="pf-workspace dark fixed inset-0 bg-zinc-950">
+      <PersistentStorageBanner />
       {project && (!import.meta.env.PROD || tldrawLicenseKey) ? (
         <Tldraw
           key={`${project.id}:${tldrawLicenseKey}`}
@@ -346,6 +367,7 @@ export function Workspace({ user, crmAdmin, onSignOut }: { user: User; crmAdmin?
               onSignOut={signOut}
               crmAdmin={crmAdmin}
               onImportFp={importFp}
+              onSaveAsNew={saveAsNew}
             />
           </ShellTopRail>
           <CanvasShortcuts onToggleShell={toggleZen} />
