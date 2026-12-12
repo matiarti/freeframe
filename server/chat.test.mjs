@@ -47,7 +47,7 @@ await turn({ text: 'x', frames: [f('f1')] }, m)
 assert.ok(/matched 0 times/.test(toolResult(m).content))
 m = scripted(['patch_frame', { id: 'f1', edits: [{ find: 'a', replace: 'b' }] }])
 ev = await turn({ text: 'x', frames: [f('f1', { raw: true, digest: '<div>a</div>' })] }, m)
-assert.ok(/read-only/.test(toolResult(m).content) && ops(ev).length === 0)
+assert.ok(/read-only/.test(toolResult(m).content) && /replace_frame/.test(toolResult(m).content) && ops(ev).length === 0)
 //    a patch that introduces a hardcoded color is rejected as a whole
 m = scripted(['patch_frame', { id: 'f1', edits: [{ find: 'a', replace: 'b' }, { find: 'x', replace: '<i style="color:#fff">x</i>' }] }])
 ev = await turn({ text: 'x', frames: [f('f1', { html: '<p>a x</p>' })] }, m)
@@ -197,7 +197,19 @@ assert.equal(be[0].type, 'error'); assert.ok(/Budget reached/.test(be[0].message
   assert.match(sys, /set_component_controls/)
   assert.match(sys, /Replacing a selected element with a component/)
   assert.match(sys, /data-pf-override/)
+  assert.match(sys, /replace_frame/)
 }
+
+// 12c. replace_frame: same id, converts imported/captured to generated
+{
+  const body = '<main style="color:var(--color-text)">remixed</main>'
+  m = scripted(['replace_frame', { id: 'f1', title: 'Remix', html: body }])
+  ev = await turn({ text: 'apply onto this frame', frames: [f('f1', { raw: true, digest: '<div>old</div>', title: 'Import' })], selected: ['f1'] }, m)
+  assert.deepStrictEqual(ops(ev)[0], { type: 'replace', key: 'f1', title: 'Remix', html: body, w: 520, h: 380 })
+  assert.match(toolResult(m).content, /Replaced f1/)
+  assert.ok(JSON.stringify(m.seen[0].messages).includes('replace_frame'), 'selected frame hints replace_frame')
+}
+assert.ok(CHAT_TOOL_NAMES.includes('replace_frame'))
 
 // units: cache reads are cheap, output is expensive
 assert.equal(unitsOf({ input_tokens: 100 }), 100)

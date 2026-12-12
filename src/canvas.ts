@@ -5,6 +5,7 @@ import { harvestLogos } from './logos'
 import { assetStore } from './assets'
 import { componentStore, type ComponentDef } from './componentStore'
 import { tokenStore, type Tokens } from './tokens'
+import { MIN_FRAME_H } from './frameSizing'
 
 export const GAP = 40
 
@@ -40,6 +41,7 @@ export function placementFor(editor: Editor) {
 
 export type Op =
   | { type: 'create'; key: string; title: string; html: string; w: number; h: number; raw?: boolean; digest?: string; shot?: string; assets?: unknown[] }
+  | { type: 'replace'; key: string; title: string; html: string; w: number; h: number }
   | { type: 'update'; key: string; html: string }
   | { type: 'move'; key: string; x: number; y: number }
   | { type: 'layout_frames'; moves: { key: string; x: number; y: number }[] }
@@ -83,7 +85,7 @@ export function applyOp(editor: Editor, op: Op, cursor: ReturnType<typeof placem
     const id = createShapeId()
     editor.createShape({
       id, type: 'html-frame', x: cursor.x, y: cursor.y,
-      props: { w: op.w, h: op.h, title: op.title, html: op.html, digest: op.digest || '', raw: !!op.raw, fid: op.key, loading: false, ...(op.shot ? { shot: op.shot } : {}) },
+      props: { w: op.w, h: Math.max(MIN_FRAME_H, op.h), title: op.title, html: op.html, digest: op.digest || '', raw: !!op.raw, fid: op.key, loading: false, ...(op.shot ? { shot: op.shot } : {}) },
     } as any)
     cursor.x += op.w + GAP
     if (op.raw && op.html) harvestLogos(op.html, op.title)
@@ -101,6 +103,17 @@ export function applyOp(editor: Editor, op: Op, cursor: ReturnType<typeof placem
       done.push(`${m.key} → ${Math.round(m.x)},${Math.round(m.y)}`)
     }
     return done.length ? `Moved ${done.join('; ')}` : 'No frames moved.'
+  }
+  if (op.type === 'replace') {
+    const target = htmlFrames(editor).find((s) => s.props.fid === op.key)
+    if (!target) return `Could not find ${op.key}`
+    editor.updateShape({
+      id: target.id,
+      type: 'html-frame',
+      props: { title: op.title, html: op.html, w: op.w, h: Math.max(MIN_FRAME_H, op.h), raw: false, digest: '', shot: '' },
+    } as any)
+    cursor.touched.push(target.id)
+    return `Replaced ${op.key} “${op.title}”`
   }
   if (op.type === 'update') {
     const target = htmlFrames(editor).find((s) => s.props.fid === op.key)

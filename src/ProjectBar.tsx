@@ -6,6 +6,7 @@ import { htmlFrames } from './canvas'
 import { componentStore } from './componentStore'
 import { applyEmailProjectMigration, migrateEmailProjectData, type EmailMigrateReport } from './emailProjectMigrate'
 import { ShellCard } from './shellCard'
+import { downloadProjectFile } from './projectFile'
 import { engine } from './persist'
 import { AccountMenu, type User } from './Auth'
 import { ApiKeyDialog, OPEN_KEY } from './ApiKey'
@@ -18,6 +19,7 @@ const COLOR = { idle: 'zinc', pending: 'amber', saving: 'amber', saved: 'green',
 export function ProjectBar(p: {
   user: User; projects: ProjectInfo[]; currentId: string
   onOpen: (id: string) => void; onNew: () => void; onRename: (name: string) => void; onDelete: () => void; onSignOut: () => void
+  onImportFp?: (file: File) => Promise<void>
   /** @deprecated use variant */
   embedded?: boolean
   variant?: 'rail' | 'panel' | 'floating'
@@ -30,7 +32,10 @@ export function ProjectBar(p: {
   const [keyOpen, setKeyOpen] = useState(false)
   const [migrateOpen, setMigrateOpen] = useState(false)
   const [migratePreview, setMigratePreview] = useState<EmailMigrateReport | null>(null)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importError, setImportError] = useState('')
   const renameInputRef = useRef<HTMLInputElement>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
   const editor = useEditor()
 
   const refreshMigratePreview = useCallback(() => {
@@ -222,6 +227,20 @@ export function ProjectBar(p: {
             </Dropdown.Item>
           )}
           <Dropdown.Item
+            data-testid="export-fp"
+            onClick={() => {
+              void engine.flush().then(() => downloadProjectFile(editor, current?.name || 'Untitled'))
+            }}
+          >
+            Download project (.fp)…
+          </Dropdown.Item>
+          <Dropdown.Item
+            data-testid="import-fp"
+            onClick={() => importInputRef.current?.click()}
+          >
+            Import project (.fp)…
+          </Dropdown.Item>
+          <Dropdown.Item
             onClick={() => {
               refreshMigratePreview()
               setMigrateOpen(true)
@@ -286,7 +305,41 @@ export function ProjectBar(p: {
         </ShellCard>
       )}
 
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".fp,application/zip"
+        className="hidden"
+        aria-hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (!file || !p.onImportFp) return
+          setImportError('')
+          setImportBusy(true)
+          void p.onImportFp(file).catch((err: unknown) => {
+            setImportError(err instanceof Error ? err.message : 'Could not import project')
+          }).finally(() => setImportBusy(false))
+        }}
+      />
+
       <ApiKeyDialog open={keyOpen} onOpenChange={setKeyOpen} />
+
+      <Modal open={!!importError} onOpenChange={(o) => { if (!o) setImportError('') }}>
+        <div className="flex flex-col gap-3">
+          <Heading size="base">Could not import project</Heading>
+          <Text variant="subtle">{importError}</Text>
+          <div className="flex justify-end">
+            <Button onClick={() => setImportError('')}>OK</Button>
+          </div>
+        </div>
+      </Modal>
+
+      {importBusy && (
+        <div className="pointer-events-none fixed inset-0 z-[500] flex items-end justify-center pb-8">
+          <Badge color="amber">Importing project…</Badge>
+        </div>
+      )}
 
       {conflict}
 

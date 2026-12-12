@@ -184,7 +184,7 @@ const TOOLS = [
   },
   {
     name: 'patch_frame',
-    description: 'Edit an existing GENERATED frame with exact find/replace edits. Each `find` must occur exactly once in the frame HTML. Much cheaper than re-creating the frame. Not available for captured/imported frames: create a new frame instead.',
+    description: 'Edit an existing GENERATED frame with exact find/replace edits. Each `find` must occur exactly once in the frame HTML. Much cheaper than re-creating the frame. Not available for captured/imported frames: use replace_frame on that id instead.',
     input_schema: {
       type: 'object',
       properties: {
@@ -192,6 +192,21 @@ const TOOLS = [
         edits: { type: 'array', items: { type: 'object', properties: { find: { type: 'string' }, replace: { type: 'string' } }, required: ['find', 'replace'] } },
       },
       required: ['id', 'edits'],
+    },
+  },
+  {
+    name: 'replace_frame',
+    description: 'Replace an existing frame in place (same id and canvas position): new body HTML and optional title/size. Use when the user asks to apply a template, remix, or rebuild onto a specific frame — especially one in selected — instead of create_frame. Works on captured/imported frames too (converts them to editable generated HTML).',
+    input_schema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Frame id to replace, e.g. f1' },
+        title: { type: 'string' },
+        html: { type: 'string', description: 'New body HTML fragment' },
+        width: { type: 'integer', description: 'Frame width in px (default: keep current)' },
+        height: { type: 'integer', description: 'Frame height in px (default: keep current)' },
+      },
+      required: ['id', 'html'],
     },
   },
   {
@@ -295,11 +310,12 @@ ${logoNote(logo)}
 
 Working rules (this is a token-limited experiment, so be economical):
 - A frame's content is NOT in your context unless the user message includes it. When you need it, call read_frame, preferably with a selector.
-- To change an existing generated frame, use patch_frame with small edits. Only use create_frame for genuinely new frames or a different structure.
-- Captured/imported frames are read-only references (their digest has computed inline styles but no stylesheets). To remix one, read what you need, then create_frame.
+- To change an existing generated frame, use patch_frame with small edits. Only use create_frame when adding a genuinely new frame without replacing an existing one.
+- When the user asks to apply something onto a frame (template, remix, rebuild, "this frame", or a frame in selected), use replace_frame on that frame id — same position and id. Do not create_frame beside it or move_frame to stack duplicates.
+- Captured/imported frames cannot be patch_frame'd (read-only digest). To remix or retemplate them in place, read what you need, then replace_frame on that id.
 - Keep text replies to a few sentences. Do not paste HTML into the reply and do not describe the code you wrote.
 - If asked for several options, create several frames, each clearly different in structure, not just color.
-- The default frame size is 520x380; pass width/height for pages (e.g. 1280x800) or mobile (390x844).
+- The default frame size is 520×380 (380px is the minimum height). Frames auto-grow taller when content needs it; you do not need to guess height for long pages—omit height or pass at least 380.
 
 Canvas layout (repositioning frames):
 - list_frames includes each frame’s position as @x,y (page px). Users often cannot drag dozens of frames by hand; use move_frame or layout_frames when they ask to organize, group, or align the canvas.
@@ -344,7 +360,7 @@ Replacing a selected element with a component (user says "make this a banner", "
 - Do not inline the component master's full html in the frame — only the empty slot (or slot + override/props).
 
 Rebuilding a captured page (be LOYAL to it; the foundation changes the look, never the content or structure):
-- Call view_frame once, then read_frame (with selectors for big pages). Keep the same layout, order, grouping, proportions and density; use the same frame width and height as the source.
+- Call view_frame once, then read_frame (with selectors for big pages). Keep the same layout, order, grouping, proportions and density; use the same frame width and height as the source. replace_frame on the captured frame id unless the user explicitly wants a separate copy.
 - Copy every text, label and list item verbatim. Never shorten, reorder, summarise or drop items (if all items do not fit, make the frame taller instead).
 - Reuse the page's real images and icons by id, never redraw or replace them. Images: <img src="{{a:ID}}" alt="…" style="width:…;height:…;object-fit:cover"> or url({{a:ID}}) in CSS (thumbnails, so keep the original displayed size). Icons: put {{svg:ID}} inside a wrapper that sets the size and color, e.g. <span style="display:inline-flex;font-size:20px;color:var(--color-muted)">{{svg:ID}}</span> (the icon is 1em and uses currentColor). Ids come from the digest (data-a="ID"). Use an id only if it appears in a digest you read.
 - If you need an icon the page does not have, draw inline SVG in the SAME family and style named in the digest header (same grid, stroke width, caps/joins, currentColor), using that family's name for the glyph when you know it.
@@ -364,7 +380,13 @@ function composeUser(text, frames, browsers, selected, focus, compStore) {
   if (compLines.length) out += `\ncomponents: ${compLines.join('; ')}`
   if (browsers.length) out += `\nbrowsers: ${browsers.map((b) => `${b.key} ${b.url || 'about:blank'}`).join('; ')}`
   const sel = selected.map((k) => frames.find((f) => f.key === k)).filter(Boolean)
-  if (selected.length) out += `\nselected: ${selected.join(', ')}`
+  if (selected.length) {
+    out += `\nselected: ${selected.join(', ')}`
+    if (selected.length === 1) {
+      const sf = frames.find((fr) => fr.key === selected[0])
+      if (sf) out += `\nTo apply a template or full redesign onto the selected frame, call replace_frame { id: "${selected[0]}" } — do not create_frame.`
+    }
+  }
   if (focus && typeof focus.html === 'string' && focus.html) {
     const title = focus.frameTitle ? ` (“${String(focus.frameTitle).slice(0, 80)}”)` : ''
     out += `\nThe user has one element selected inside ${String(focus.frame).slice(0, 12)}${title} (${String(focus.label).slice(0, 80)}); "this"/"it" may mean this element unless they point at the whole frame. Its markup (may be reformatted; if a patch fails to match, read_frame):\n<<<element>>>\n${clip(focus.html, 1500)}\n<<<end>>>`
@@ -684,7 +706,7 @@ export async function runTurn({ chatId, text, frames = [], components = [], foun
         const problems = validate(html, { strict })
         if (problems.length) { rejected++; return { content: `Rejected by the validator:\n- ${problems.join('\n- ')}\nFix all of these and call create_frame again.`, is_error: true } }
         const key = alloc()
-        const f = { key, title: String(input.title || 'Untitled').slice(0, 60), w: clamp(input.width, 200, 2400, 520), h: clamp(input.height, 200, 6000, 380), html, raw: false, digest: '' }
+        const f = { key, title: String(input.title || 'Untitled').slice(0, 60), w: clamp(input.width, 200, 2400, 520), h: clamp(input.height, 380, 6000, 380), html, raw: false, digest: '' }
         store.set(key, f)
         emit({ type: 'op', op: { type: 'create', key, title: f.title, html, w: f.w, h: f.h, raw: false } })
         return { content: `Created ${key} (${f.w}x${f.h}).` }
@@ -692,7 +714,7 @@ export async function runTurn({ chatId, text, frames = [], components = [], foun
       if (name === 'patch_frame') {
         const f = store.get(input.id)
         if (!f) return { content: `No frame ${input.id}. Use list_frames.`, is_error: true }
-        if (f.raw) return { content: `${f.key} is a read-only ${frameKind(f)} frame. Create a new frame instead.`, is_error: true }
+        if (f.raw) return { content: `${f.key} is a read-only ${frameKind(f)} frame. Use replace_frame on ${f.key} to remix in place, or create_frame only if they want a separate copy.`, is_error: true }
         let html = f.html
         for (const [i, e] of (input.edits || []).entries()) {
           const n = e.find ? html.split(e.find).length - 1 : 0
@@ -704,6 +726,30 @@ export async function runTurn({ chatId, text, frames = [], components = [], foun
         f.html = html
         emit({ type: 'op', op: { type: 'update', key: f.key, html } })
         return { content: `Patched ${f.key} (${input.edits.length} edit${input.edits.length === 1 ? '' : 's'}).` }
+      }
+      if (name === 'replace_frame') {
+        const f = store.get(input.id)
+        if (!f) return { content: `No frame ${input.id}. Use list_frames.`, is_error: true }
+        const html = String(input.html || '')
+        if (!html.trim()) return { content: 'html is empty.', is_error: true }
+        if (html.length > MAX_FRAME_HTML) return { content: `html is ${html.length} chars; keep frames under ${MAX_FRAME_HTML}.`, is_error: true }
+        const problems = validate(html, { strict })
+        if (problems.length) { rejected++; return { content: `Rejected by the validator:\n- ${problems.join('\n- ')}\nFix all of these and call replace_frame again.`, is_error: true } }
+        const wasRaw = f.raw
+        const prevKind = wasRaw ? frameKind(f) : ''
+        f.html = html
+        f.raw = false
+        f.digest = ''
+        f.shot = ''
+        if (input.title) f.title = String(input.title).slice(0, 60)
+        if (input.width) f.w = clamp(input.width, 200, 2400, f.w)
+        if (input.height) f.h = clamp(input.height, 380, 6000, f.h)
+        emit({
+          type: 'op',
+          op: { type: 'replace', key: f.key, title: f.title, html, w: f.w, h: f.h },
+        })
+        const note = wasRaw ? ` (was read-only ${prevKind}; now editable)` : ''
+        return { content: `Replaced ${f.key} (${f.w}x${f.h}) in place${note}.` }
       }
       if (name === 'move_frame') {
         const f = store.get(input.id)
@@ -793,6 +839,7 @@ const toolStatus = (c) =>
     view_frame: `Looking at ${c.input?.id || 'frame'}…`,
     create_frame: `Creating “${c.input?.title || 'frame'}”…`,
     patch_frame: `Editing ${c.input?.id || 'frame'}…`,
+    replace_frame: `Replacing ${c.input?.id || 'frame'}…`,
     list_components: 'Listing components…',
     list_component_usage: 'Scanning component usage…',
     create_component: `Creating component “${c.input?.name || ''}”…`,

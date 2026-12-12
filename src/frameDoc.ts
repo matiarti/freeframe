@@ -108,7 +108,7 @@ export function exportEntryFilename(
   return name
 }
 
-function triggerDownload(filename: string, blob: Blob) {
+export function downloadBlobFile(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -123,7 +123,7 @@ function triggerDownload(filename: string, blob: Blob) {
 export function downloadHtmlFile(filename: string, html: string) {
   let name = filename.trim().replace(/[/\\?%*:|"<>]/g, '-').slice(0, 80)
   if (!/\.html?$/i.test(name)) name += '.html'
-  triggerDownload(name, new Blob([html], { type: 'text/html;charset=utf-8' }))
+  downloadBlobFile(name, new Blob([html], { type: 'text/html;charset=utf-8' }))
 }
 
 export function downloadZipFile(filename: string, entries: Record<string, string>) {
@@ -134,7 +134,7 @@ export function downloadZipFile(filename: string, entries: Record<string, string
     files[path] = new TextEncoder().encode(html)
   }
   const data = zipSync(files)
-  triggerDownload(zipName, new Blob([data], { type: 'application/zip' }))
+  downloadBlobFile(zipName, new Blob([data], { type: 'application/zip' }))
 }
 
 export function exportHtmlFrames(frames: FrameExportProps[], tokens: Tokens, logo: Logo | null) {

@@ -7,6 +7,7 @@ import { assetStore } from './assets'
 import { componentStore } from './componentStore'
 import { emailTemplateStore } from './emailTemplateStore'
 import { emailProjectSettings } from './emailProjectSettings.ts'
+import { snapshotProjectMeta } from './projectFile.ts'
 
 export type ChatMsg = { id: number; role: 'user' | 'assistant' | 'event' | 'error' | 'usage'; text: string }
 export type SavedProject = { id: string; name: string; rev: number; canvas: any; meta: any; chat: { units: number } | null }
@@ -72,7 +73,10 @@ class Engine {
         this.canvasTask = undefined
         try {
           if (this.editor === editor && this.project?.id === p.id) loadSnapshot(editor.store, p.canvas)
-        } catch { /* corrupt canvas snapshot */ }
+        } catch (e) {
+          console.error('Could not restore canvas snapshot', e)
+          this.set('error', 'Could not restore saved canvas — avoid editing until you reload or restore a backup.')
+        }
         finally { this.hydrating = false; onCanvasRestored?.() }
       }, 0)
     }
@@ -129,12 +133,7 @@ class Engine {
           body: {
             name: p.name, baseRev: p.rev, canvas: getSnapshot(editor.store),
             meta: {
-              foundation: tokenStore.snapshot(),
-              brand: brandStore.snapshot(),
-              assets: assetStore.snapshot(),
-              components: componentStore.snapshot(),
-              emailTemplates: emailTemplateStore.snapshot(),
-              email: emailProjectSettings.snapshot(),
+              ...snapshotProjectMeta(),
               ui: { messages: this.messages.slice(-300), spent: this.spent },
             },
           },

@@ -7,6 +7,7 @@ import { useBrand } from './logos'
 import { useAssetVersion } from './assets'
 import { injectComponentSlots, setInstanceField, useComponents } from './components'
 import { annotate, commit, iframes, inspect, liveCompField, liveEl, ops, useInspect } from './inspect'
+import { FRAME_TITLE_H, MIN_FRAME_H, fitFrameHeightToContent } from './frameSizing'
 
 declare module 'tldraw' {
   interface TLGlobalShapePropsMap {
@@ -31,9 +32,14 @@ declare module 'tldraw' {
 
 export type HtmlFrameShape = TLShape<'html-frame'>
 
-const TITLE_H = 32
+const TITLE_H = FRAME_TITLE_H
+
+function afterLayout(cb: () => void) {
+  requestAnimationFrame(() => requestAnimationFrame(cb))
+}
 
 function FrameView({ shape }: { shape: HtmlFrameShape }) {
+  const editor = useEditor()
   const tokens = useTokens() // re-renders every frame when the foundation changes
   const brand = useBrand()   // ...and when the logo changes
   useAssetVersion()          // ...and when captured images/icons arrive
@@ -48,10 +54,17 @@ function FrameView({ shape }: { shape: HtmlFrameShape }) {
   }
   useEffect(() => () => { iframes.delete(shape.id) }, [shape.id])
   const logoOpts = { logo: brand.logo, appearance: tokens.appearance }
+  const syncHeight = (doc?: Document | null) => {
+    const d = doc ?? ref.current?.contentDocument
+    if (!d || loading) return
+    if (!raw) injectComponentSlots(d, logoOpts)
+    const cur = editor.getShape(shape.id) as HtmlFrameShape | undefined
+    if (!cur) return
+    afterLayout(() => fitFrameHeightToContent(editor, shape.id, d, cur.props.h))
+  }
   useEffect(() => {
-    const doc = ref.current?.contentDocument
-    if (doc && !raw) injectComponentSlots(doc, logoOpts)
-  }, [html, compRev, raw, tokens.appearance, brand.logo])
+    syncHeight()
+  }, [html, compRev, raw, tokens.appearance, brand.logo, loading, shape.id, editor])
   const marked = annotate(html)
   const srcDoc = raw ? marked : buildSrcDoc(marked, tokens, brand.logo)
   const iframeKey = `${shape.id}:${compRev}`
@@ -99,7 +112,7 @@ function FrameView({ shape }: { shape: HtmlFrameShape }) {
               const el = e.target as HTMLIFrameElement
               iframes.set(shape.id, el)
               const doc = el.contentDocument
-              if (doc) injectComponentSlots(doc, logoOpts)
+              if (doc) syncHeight(doc)
               inspect.bump()
             }}
             style={{ position: 'absolute', top: TITLE_H, left: 0, width: '100%', height: h - TITLE_H, border: 0, pointerEvents: 'none' }}
@@ -257,7 +270,7 @@ export class HtmlFrameShapeUtil extends BaseBoxShapeUtil<HtmlFrameShape> {
   }
 
   getDefaultProps(): HtmlFrameShape['props'] {
-    return { w: 480, h: 360, title: 'Frame', html: '', loading: false, raw: false, digest: '', fid: '' }
+    return { w: 480, h: MIN_FRAME_H, title: 'Frame', html: '', loading: false, raw: false, digest: '', fid: '' }
   }
 
   component(shape: HtmlFrameShape) {

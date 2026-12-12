@@ -12,9 +12,10 @@ import { ShellTopRail } from './ShellTopRail'
 import { useShellCollapse } from './shellCollapse'
 import { ProjectBar, type ProjectInfo } from './ProjectBar'
 import { sampleHero, samplePricing } from './samples'
-import { focusBounds } from './canvas'
+import { focusBounds, focusShapes } from './canvas'
 import { api } from './api'
 import { engine, type SavedProject } from './persist'
+import { parseProjectFile } from './projectFile'
 import { closeConn, setProject as setBrowserProject } from './browserClient'
 import type { User } from './Auth'
 import * as logos from './logos'
@@ -93,6 +94,19 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     await open(p.id)
   }, [open])
 
+  const importFp = useCallback(async (file: File) => {
+    const bundle = await parseProjectFile(file)
+    await engine.flush().catch(() => {})
+    const name = (bundle.manifest.name || 'Imported').trim().slice(0, 80) || 'Imported'
+    const created = await api<ProjectInfo>('/api/projects', { method: 'POST', body: { name } })
+    await api(`/api/projects/${created.id}`, {
+      method: 'PUT',
+      body: { name, canvas: bundle.canvas, meta: bundle.meta, baseRev: 0 },
+    })
+    setProjects((l) => [{ id: created.id, name: created.name }, ...l])
+    await open(created.id)
+  }, [open])
+
   useEffect(() => {
     let cancelled = false
     const slow = window.setTimeout(() => {
@@ -146,9 +160,15 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     editor.user.updateUserPreferences({ colorScheme: 'system' })
     if (import.meta.env.DEV) { (window as any).__editor = editor; (window as any).__logos = logos; (window as any).__engine = engine; (window as any).__tokens = tokenStore; (window as any).__assets = assetStore }
     editor.sideEffects.registerAfterDeleteHandler('shape', (shape) => { if (shape.type === 'browser-frame') closeConn(shape.id) })
-    const fresh = engine.attach(editor, project!)
-    if (fresh) { seed(editor); engine.dirty() }
-    focusBounds(editor, new Box(0, 0, 1100, 380), false)
+    const fresh = engine.attach(editor, project!, () => {
+      const ids = [...editor.getCurrentPageShapeIds()]
+      if (ids.length) focusShapes(editor, ids)
+    })
+    if (fresh) {
+      seed(editor)
+      engine.dirty()
+      focusBounds(editor, new Box(0, 0, 1100, 380), false)
+    }
   }, [project])
 
   async function rename(name: string) {
@@ -211,6 +231,7 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               onRename={rename}
               onDelete={remove}
               onSignOut={signOut}
+              onImportFp={importFp}
             />
           </ShellTopRail>
           <ImportProvider>
