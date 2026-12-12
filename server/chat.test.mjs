@@ -296,6 +296,7 @@ assert.ok(unitsOf({ output_tokens: 100 }) > unitsOf({ input_tokens: 100 }) * 4)
 }
 
 assert.ok(CHAT_TOOL_NAMES.includes('move_frame') && CHAT_TOOL_NAMES.includes('layout_frames'), 'layout tools registered')
+assert.ok(CHAT_TOOL_NAMES.includes('create_sections') && CHAT_TOOL_NAMES.includes('delete_frames'), 'section tools registered')
 
 // layout: move_frame and layout_frames emit client ops and update positions in list_frames
 m = scripted(['move_frame', { id: 'f2', x: 100, y: 200 }])
@@ -312,5 +313,14 @@ assert.deepStrictEqual(lay.moves[1], { key: 'f2', x: 600, y: 0 })
 m = scripted(['move_frame', { id: 'nope', x: 0, y: 0 }])
 await turn({ text: 'x', frames: [] }, m)
 assert.ok(toolResult(m).is_error)
+
+m = scripted(['create_sections', { sections: [{ title: 'Customer appointments', members: ['f1', 'f2'] }] }])
+ev = await turn({ text: 'section', frames: [f('f1'), f('f2'), f('f3', { title: 'Section · Label' })] }, m)
+const secOp = ops(ev).find((o) => o.type === 'create_sections')
+assert.equal(secOp?.sections?.[0]?.title, 'Customer appointments')
+assert.deepStrictEqual(secOp?.sections?.[0]?.members, ['f1', 'f2'])
+m = scripted(['delete_frames', { ids: ['f3'] }])
+ev = await turn({ text: 'drop labels', frames: [f('f1'), f('f2'), f('f3')] }, m)
+assert.deepStrictEqual(ops(ev).find((o) => o.type === 'delete_frames')?.ids, ['f3'])
 
 console.log('chat tests passed')

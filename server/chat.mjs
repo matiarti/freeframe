@@ -223,6 +223,53 @@ const TOOLS = [
     },
   },
   {
+    name: 'list_sections',
+    description: 'List canvas sections (s1, s2, …): named groups that wrap html/browser frames. Each section has a title and member frame ids.',
+    input_schema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'create_sections',
+    description: 'Create one or more named sections from frame ids. Each section groups member frames under a titled label on the canvas (native sections, not HTML label frames). Use after layout_frames when the user wants sections instead of "Section · …" label frames.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        sections: {
+          type: 'array',
+          maxItems: 40,
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'Section name shown on canvas' },
+              members: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Frame ids in this section (f1, f2, …), not including label-only frames',
+              },
+            },
+            required: ['title', 'members'],
+          },
+        },
+      },
+      required: ['sections'],
+    },
+  },
+  {
+    name: 'delete_frames',
+    description: 'Remove frames from the canvas by id (e.g. empty "Section · …" label frames after create_sections). Cannot be undone except by restore/import.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        ids: {
+          type: 'array',
+          maxItems: 80,
+          items: { type: 'string' },
+          description: 'Frame ids such as f47',
+        },
+      },
+      required: ['ids'],
+    },
+  },
+  {
     name: 'layout_frames',
     description: 'Move many frames in one call (preferred when arranging a whole flow or applying an index/map). Each entry sets that frame’s top-left position.',
     input_schema: {
@@ -322,6 +369,11 @@ Canvas layout (repositioning frames):
 - INDEX frames (titles like "Index …") are maps: read_frame on the index, extract which frame ids belong in each flow/row/column and target coordinates, then layout_frames. Do not edit the index HTML unless asked.
 - When laying out a grid, leave GAP (~40px) between frames; account for each frame’s width/height so tiles do not overlap.
 
+Canvas sections (native grouping):
+- Sections are titled containers (ids s1, s2, …) that wrap frames listed in members. list_sections / create_sections / delete_frames — you CAN create sections and remove obsolete label frames.
+- When the user wants named sections instead of "Section · …" or "Row …" label frames: layout_frames if needed, create_sections with one entry per group (title + member frame ids), then delete_frames on the old label-only frames.
+- Member lists should include template/content frames only, never the label frame itself.
+
 Components (shared masters; like Figma components):
 - Frame HTML often stores empty slots: \`<div data-pf-comp="c3"></div>\` (tag varies). The app injects the master at render time.
 - To restyle a button, email shell, or block used in many frames, call read_component / patch_component on the master id — never paste duplicate markup into patch_frame inside a slot.
@@ -373,9 +425,13 @@ const frameLine = (f) => `${f.key} "${f.title}" ${f.w}x${f.h} @${Math.round(f.x 
 const frameContent = (f) => (f.raw ? f.digest || simplifyHtml(f.html || '') : f.html || '')
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + `\n…[truncated ${s.length - n} chars; use read_frame with a selector]` : s)
 
-function composeUser(text, frames, browsers, selected, focus, compStore) {
+const sectionLine = (s) => `${s.key} "${s.title}" [${(s.members || []).join(', ')}]`
+
+function composeUser(text, frames, sections, browsers, selected, focus, compStore) {
   const lines = frames.map((f) => frameLine(f))
   let out = `${text}\n\n[canvas] frames: ${lines.join('; ') || 'none'}`
+  const secLines = (sections || []).map((s) => sectionLine(s))
+  if (secLines.length) out += `\nsections: ${secLines.join('; ')}`
   const compLines = [...compStore.values()].map((c) => `${c.id} "${c.name}"`)
   if (compLines.length) out += `\ncomponents: ${compLines.join('; ')}`
   if (browsers.length) out += `\nbrowsers: ${browsers.map((b) => `${b.key} ${b.url || 'about:blank'}`).join('; ')}`
@@ -478,7 +534,7 @@ export function pruneHistory(messages) {
   }
 }
 
-export async function runTurn({ chatId, text, frames = [], components = [], foundation = null, browsers = [], selected = [], focus = null, mode = 'foundation', model = 'balanced', tokensCss = '', logo = null, budget = 300000, emit, callModel, captureBrowser }) {
+export async function runTurn({ chatId, text, frames = [], sections = [], components = [], foundation = null, browsers = [], selected = [], focus = null, mode = 'foundation', model = 'balanced', tokensCss = '', logo = null, budget = 300000, emit, callModel, captureBrowser }) {
   let chat = chats.get(chatId)
   if (!chat) chats.set(chatId, (chat = { messages: [], units: 0, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }))
   else repairHistory(chat.messages)
@@ -488,7 +544,11 @@ export async function runTurn({ chatId, text, frames = [], components = [], foun
   }
 
   const store = new Map(frames.map((f) => [f.key, { ...f }]))
+  const sectionStore = new Map((sections || []).map((s) => [s.key, { key: s.key, title: s.title, members: [...(s.members || [])] }]))
   const compStore = normalizeComponents(components)
+  const sectionUsed = new Set(sectionStore.keys())
+  let nextS = Math.max(0, ...[...sectionUsed].map((k) => (Number(/^s(\d+)$/.exec(k)?.[1]) || 0))) + 1
+  const allocS = () => { let k; do { k = 's' + nextS++ } while (sectionUsed.has(k)); sectionUsed.add(k); return k }
   let foundationState = normalizeFoundation(foundation)
   const componentUsedInFrames = (id) => {
     for (const f of store.values()) {
@@ -514,6 +574,49 @@ export async function runTurn({ chatId, text, frames = [], components = [], foun
     try {
       if (name === 'list_frames') {
         return { content: [...store.values()].map((f) => frameLine(f)).join('\n') || 'No frames yet.' }
+      }
+      if (name === 'list_sections') {
+        const lines = [...sectionStore.values()].map((s) => sectionLine(s))
+        return { content: lines.length ? lines.join('\n') : 'No sections yet. Use create_sections.' }
+      }
+      if (name === 'create_sections') {
+        const items = input.sections || []
+        if (!items.length) return { content: 'sections is empty.', is_error: true }
+        if (items.length > 40) return { content: 'At most 40 sections per call.', is_error: true }
+        const clientSections = []
+        const out = []
+        for (const [i, item] of items.entries()) {
+          const title = String(item.title || '').trim().slice(0, 80) || 'Section'
+          const members = [...new Set((item.members || []).map((id) => String(id)))]
+          if (!members.length) return { content: `Section ${i + 1}: members is empty.`, is_error: true }
+          for (const id of members) {
+            if (!/^f\d+$/.test(id)) return { content: `Section ${i + 1}: member id must be like f1 (got ${id}).`, is_error: true }
+            if (!store.has(id)) return { content: `Section ${i + 1}: no frame ${id}. Use list_frames.`, is_error: true }
+          }
+          const key = allocS()
+          sectionStore.set(key, { key, title, members })
+          clientSections.push({ title, members })
+          out.push(`${key} "${title}" [${members.join(', ')}]`)
+        }
+        emit({ type: 'op', op: { type: 'create_sections', sections: clientSections } })
+        return { content: `Created ${out.length} section(s):\n${out.join('\n')}` }
+      }
+      if (name === 'delete_frames') {
+        const ids = [...new Set((input.ids || []).map((id) => String(id)))]
+        if (!ids.length) return { content: 'ids is empty.', is_error: true }
+        if (ids.length > 80) return { content: 'At most 80 ids per call.', is_error: true }
+        const gone = []
+        for (const [i, id] of ids.entries()) {
+          if (!/^f\d+$/.test(id)) return { content: `Id ${i + 1} must be like f1.`, is_error: true }
+          if (!store.has(id)) return { content: `No frame ${id}. Use list_frames.`, is_error: true }
+          store.delete(id)
+          gone.push(id)
+          for (const sec of sectionStore.values()) {
+            sec.members = sec.members.filter((m) => m !== id)
+          }
+        }
+        emit({ type: 'op', op: { type: 'delete_frames', ids: gone } })
+        return { content: `Deleted ${gone.length} frame(s): ${gone.join(', ')}.` }
       }
       if (name === 'read_frame') {
         const f = store.get(input.id)
@@ -800,7 +903,7 @@ export async function runTurn({ chatId, text, frames = [], components = [], foun
   }
 
   try {
-    pushUser(chat, [{ type: 'text', text: composeUser(text, frames, browsers, selected, focus, compStore) }])
+    pushUser(chat, [{ type: 'text', text: composeUser(text, frames, sections, browsers, selected, focus, compStore) }])
     for (let round = 0; round < MAX_ROUNDS; round++) {
       emit({ type: 'status', text: round === 0 ? 'Thinking…' : 'Continuing…' })
       const resp = await callModel({ model: modelId, max_tokens: model === 'fast' ? 6000 : 10000, system, tools: TOOLS, messages: withCache(chat.messages) })
@@ -853,6 +956,9 @@ const toolStatus = (c) =>
     capture_browser: 'Capturing the page…',
     move_frame: `Moving ${c.input?.id || 'frame'}…`,
     layout_frames: 'Arranging frames on the canvas…',
+    list_sections: 'Listing sections…',
+    create_sections: 'Creating sections…',
+    delete_frames: 'Removing frames…',
   }[c.name] || 'Working…')
 
 /** Real Anthropic Messages API call. */

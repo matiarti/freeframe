@@ -1,4 +1,4 @@
-// Storage: one SQLite file (node:sqlite, built into Node 22.13+/24, no native dependency).
+// Storage: SQLite file locally, or Turso (LibSQL) when TURSO_DATABASE_URL is set.
 // Project payloads are gzipped JSON blobs: captured pages are big but compress ~10x.
 import { DatabaseSync } from 'node:sqlite'
 import { gzipSync, gunzipSync } from 'node:zlib'
@@ -6,16 +6,17 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { stableUserId } from './userId.mjs'
+import { MAX_PROJECTS_PER_USER, MAX_PROJECT_BYTES } from './db-core.mjs'
+import { openTursoDb } from './db-libsql.mjs'
 
-const MAX_PROJECTS_PER_USER = 100
-export const MAX_PROJECT_BYTES = 60_000_000
+export { MAX_PROJECT_BYTES, MAX_PROJECTS_PER_USER }
 
 const gz = (obj) => gzipSync(Buffer.from(JSON.stringify(obj ?? null)))
 const ungz = (buf) => (buf ? JSON.parse(gunzipSync(buf).toString('utf8')) : null)
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex')
 const now = () => Date.now()
 
-export function openDb(file = ':memory:') {
+function openSqliteDb(file = ':memory:') {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true })
   const db = new DatabaseSync(file)
   db.exec(`
@@ -75,6 +76,7 @@ export function openDb(file = ':memory:') {
 
   return {
     raw: db,
+    driver: 'sqlite',
     close: () => db.close(),
 
     upsertUser({ provider, providerId, email, name, avatar }) {
@@ -90,7 +92,7 @@ export function openDb(file = ':memory:') {
     createSession(userId, ttlMs = 30 * 24 * 3600 * 1000) {
       q.purge.run(now())
       const token = crypto.randomBytes(32).toString('base64url')
-      q.insertSession.run(sha(token), userId, now(), now() + ttlMs) // only a hash is stored: a leaked db can't be replayed
+      q.insertSession.run(sha(token), userId, now(), now() + ttlMs)
       return token
     },
     userForToken: (token) => (token ? q.sessionUser.get(sha(token), now()) ?? null : null),
@@ -103,13 +105,11 @@ export function openDb(file = ':memory:') {
       q.insertProject.run(id, userId, String(name || 'Untitled').slice(0, 80), t, t)
       return { id, name: String(name || 'Untitled').slice(0, 80), rev: 0 }
     },
-    /** Owner-only: another user's id returns null exactly like a missing one. */
     getProject(id, userId) {
       const r = q.getProject.get(id, userId)
       if (!r) return null
       return { id: r.id, name: r.name, rev: r.rev, updatedAt: r.updated_at, canvas: ungz(r.canvas), meta: ungz(r.meta), chat: ungz(r.chat) }
     },
-    /** Optimistic concurrency: the save only applies if the caller saw the current rev (two tabs can't silently overwrite each other). */
     saveProject(id, userId, { name, canvas, meta, baseRev }) {
       const cur = q.getProject.get(id, userId)
       if (!cur) return { status: 404 }
@@ -121,7 +121,6 @@ export function openDb(file = ':memory:') {
     getChat: (id, userId) => ungz(q.getChat.get(id, userId)?.chat),
     saveChat: (id, userId, chat) => q.saveChat.run(chat ? gz(chat) : null, id, userId).changes > 0,
     deleteProject: (id, userId) => q.delProject.run(id, userId).changes > 0,
-    /** Encrypted API key blob (the caller encrypts); last4 is the only part ever shown back. */
     setUserKey: (userId, enc, last4) => { q.setKey.run(userId, enc, last4, now()) },
     getUserKey: (userId) => { const r = q.getKey.get(userId); return r ? { enc: r.enc, last4: r.last4 } : null },
     deleteUserKey: (userId) => q.delKey.run(userId).changes > 0,
@@ -134,4 +133,45 @@ export function openDb(file = ':memory:') {
       q.setFoundation.run(userId, gz(foundation ?? null), gz(brand ?? null), now())
     },
   }
+}
+
+function wrapAsync(store) {
+  const wrap = (fn) => (...args) => Promise.resolve(fn(...args))
+  return {
+    raw: store.raw,
+    driver: store.driver,
+    close: wrap(store.close),
+    upsertUser: wrap(store.upsertUser),
+    createSession: wrap(store.createSession),
+    userForToken: wrap(store.userForToken),
+    deleteSession: wrap(store.deleteSession),
+    listProjects: wrap(store.listProjects),
+    createProject: wrap(store.createProject),
+    getProject: wrap(store.getProject),
+    saveProject: wrap(store.saveProject),
+    renameProject: wrap(store.renameProject),
+    ownsProject: wrap(store.ownsProject),
+    getChat: wrap(store.getChat),
+    saveChat: wrap(store.saveChat),
+    deleteProject: wrap(store.deleteProject),
+    setUserKey: wrap(store.setUserKey),
+    getUserKey: wrap(store.getUserKey),
+    deleteUserKey: wrap(store.deleteUserKey),
+    getUserFoundation: wrap(store.getUserFoundation),
+    setUserFoundation: wrap(store.setUserFoundation),
+  }
+}
+
+let tursoPromise
+
+/** Open the DB store. Returns a promise when using Turso; otherwise resolves immediately with SQLite. */
+export function openDb(file = ':memory:') {
+  const tursoUrl = String(process.env.TURSO_DATABASE_URL || '').trim()
+  if (tursoUrl) {
+    if (!tursoPromise) {
+      tursoPromise = openTursoDb(tursoUrl, String(process.env.TURSO_AUTH_TOKEN || '').trim())
+    }
+    return tursoPromise
+  }
+  return Promise.resolve(wrapAsync(openSqliteDb(file)))
 }

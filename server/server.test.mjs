@@ -4,7 +4,7 @@ import { allowed, sameOrigin, startServer } from './server.mjs'
 import { emailAllowed } from './auth.mjs'
 import { chats } from './chat.mjs'
 
-const s = startServer({ port: 0, mock: true, dbPath: ':memory:' })
+const s = await startServer({ port: 0, mock: true, dbPath: ':memory:' })
 await new Promise((r) => s.on('listening', r))
 const base = `http://127.0.0.1:${s.address().port}`
 s.publicUrl = base
@@ -123,10 +123,10 @@ chats.delete(P.id) // simulate a restart: memory is gone, the database is not
 ev = (await (await chatCall(alice.cookie, P.id, 'make another hero')).text()).trim().split('\n').map((l) => JSON.parse(l))
 assert.ok(ev.find((e) => e.type === 'usage').total.units > total1, 'budget/usage resumed from the saved conversation')
 assert.equal((await call('GET', `/api/projects/${P.id}`, { cookie: alice.cookie }).then((r) => r.json())).chat.units > 0, true)
-assert.ok(s.db.getChat(P.id, alice.cookie && me.user.id).messages.length >= 4, 'conversation persisted')
+assert.ok((await s.db.getChat(P.id, me.user.id)).messages.length >= 4, 'conversation persisted')
 assert.equal((await call('POST', '/api/chat/reset', { cookie: bob.cookie, body: { chatId: P.id } })).status, 404)
 assert.equal((await call('POST', '/api/chat/reset', { cookie: alice.cookie, body: { chatId: P.id } })).status, 200)
-assert.equal(s.db.getChat(P.id, me.user.id), null)
+assert.equal(await s.db.getChat(P.id, me.user.id), null)
 
 // ---- CSRF / origin rules (raw requests so Origin/Host are what we say) ----
 const raw = (method, path, headers, body) => new Promise((resolve, reject) => {

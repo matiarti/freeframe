@@ -4,6 +4,7 @@ import { ShellAccordion, ShellCollapsedIcon, ShellSidebar } from './shellChrome'
 import { ImportActions } from './ImportDialog'
 import { ChatPanel } from './ChatPanel'
 import { ComponentInstancePanel, useComponentInstanceActive } from './ComponentInstancePanel'
+import { SectionPanel, useSectionSidebarActive } from './SectionPanel'
 
 function ComponentDetailsSection() {
   const active = useComponentInstanceActive()
@@ -21,6 +22,22 @@ function ComponentDetailsSection() {
   )
 }
 
+function SectionDetailsSection() {
+  const active = useSectionSidebarActive()
+  if (!active) return null
+  return (
+    <ShellAccordion
+      key="section-details"
+      title="Section"
+      defaultOpen
+      scrollable
+      className="max-h-[min(40vh,22rem)] shrink-0"
+    >
+      <SectionPanel />
+    </ShellAccordion>
+  )
+}
+
 export function RightShell({
   collapsed,
   onToggleCollapsed,
@@ -33,10 +50,12 @@ export function RightShell({
   onExpand?: () => void
 }) {
   const instanceActive = useComponentInstanceActive()
+  const sectionActive = useSectionSidebarActive()
+  const detailsActive = instanceActive || sectionActive
 
   useEffect(() => {
-    if (instanceActive) onExpand?.()
-  }, [instanceActive, onExpand])
+    if (detailsActive) onExpand?.()
+  }, [detailsActive, onExpand])
 
   return (
     <ShellSidebar
@@ -48,14 +67,15 @@ export function RightShell({
       collapsedStrip={
         <>
           <ShellCollapsedIcon label="Chat" icon={ChatBubbleLeftRightIcon} onClick={onToggleCollapsed} />
-          {!instanceActive && (
+          {!detailsActive && (
             <ShellCollapsedIcon label="Import" icon={ArrowUpTrayIcon} onClick={onToggleCollapsed} />
           )}
         </>
       }
     >
       <ComponentDetailsSection />
-      {!instanceActive && (
+      <SectionDetailsSection />
+      {!detailsActive && (
         <ShellAccordion title="Import">
           <ImportActions />
         </ShellAccordion>

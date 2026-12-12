@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Tldraw, Editor, Box, createShapeId, type TLComponents } from 'tldraw'
 import { Callout, Button, Skeleton, Text } from '@fluxui-dev/react'
 import { HtmlFrameShapeUtil } from './HtmlFrameShape'
 import { BrowserShapeUtil } from './BrowserShape'
+import { SectionShapeUtil } from './SectionShape'
+import { CanvasShortcuts } from './CanvasShortcuts'
+import { stripMemberFromAllSections } from './sections'
 import { ImportProvider } from './ImportDialog'
 import { LeftShell } from './LeftShell'
 import { RightShell } from './RightShell'
@@ -13,18 +16,24 @@ import { useShellCollapse } from './shellCollapse'
 import { ProjectBar, type ProjectInfo } from './ProjectBar'
 import { sampleHero, samplePricing } from './samples'
 import { focusBounds, focusShapes } from './canvas'
-import { api } from './api'
+import { api, ApiError } from './api'
+import {
+  readProjectOrder,
+  sortProjectsByOrder,
+  writeProjectOrder,
+} from './projectOrder'
 import { engine, type SavedProject } from './persist'
 import { parseProjectFile } from './projectFile'
+import { isWorkspaceArchive, parseWorkspaceFileBytes } from './workspaceFile'
 import { closeConn, setProject as setBrowserProject } from './browserClient'
 import type { User } from './Auth'
 import * as logos from './logos'
 import { tokenStore } from './tokens'
 import { assetStore } from './assets'
-import { flushUserFoundation, loadUserFoundation, resetUserFoundationSession, scheduleUserFoundationSave } from './userFoundation'
+import { flushUserFoundation, loadUserFoundation, resetUserFoundationSession, scheduleUserFoundationSave, userFoundationReady } from './userFoundation'
 import { brandStore } from './logos'
 
-const shapeUtils = [HtmlFrameShapeUtil, BrowserShapeUtil]
+const shapeUtils = [HtmlFrameShapeUtil, BrowserShapeUtil, SectionShapeUtil]
 const tldrawComponents: TLComponents = {
   StylePanel: null,
   Toolbar: null,
@@ -51,6 +60,9 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const [project, setOpen] = useState<SavedProject | null>(null)
   const [loadingMsg, setLoadingMsg] = useState('Loading your project…')
   const [error, setError] = useState('')
+  const [switchError, setSwitchError] = useState('')
+  const [switching, setSwitching] = useState(false)
+  const openGen = useRef(0)
   const [tldrawLicenseKey, setTldrawLicenseKey] = useState(resolveTldrawLicenseKey)
   const [licenseChecked, setLicenseChecked] = useState(() => !!resolveTldrawLicenseKey())
   const { leftCollapsed, rightCollapsed, toggleLeft, toggleRight, expandRight, toggleZen } = useShellCollapse()
@@ -73,39 +85,96 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     return () => { gone = true }
   }, [tldrawLicenseKey])
 
-  const open = useCallback(async (id: string, opts?: { keepMounted?: boolean }) => {
-    if (engine.hasEditor) await engine.flush().catch(() => {})
-    engine.detach()
-    if (!opts?.keepMounted) setOpen(null)
+  const open = useCallback(async (id: string) => {
+    if (!id || project?.id === id) return
+    const gen = ++openGen.current
+    const booting = !project
+    if (!booting) setSwitching(true)
+    setSwitchError('')
     setLoadingMsg('Loading your project…')
-    setError('')
+    if (booting) setError('')
+    if (engine.hasEditor) await engine.flush().catch(() => {})
+    if (gen !== openGen.current) return
     try {
       const p = await api<SavedProject>(`/api/projects/${id}`)
+      if (gen !== openGen.current) return
+      engine.detach()
       setBrowserProject(p.id)
       engine.stage(p)
       try { localStorage.setItem(lastKey(user), p.id) } catch { /* private mode */ }
       setOpen(p)
-    } catch (e: any) { setError(e.message) }
-  }, [user])
+    } catch (e: any) {
+      if (gen !== openGen.current) return
+      const msg = e?.message || 'Could not open project'
+      if (booting) setError(msg)
+      else {
+        setSwitchError(msg)
+        if (e instanceof ApiError && e.status === 404) {
+          setProjects((list) => list.filter((x) => x.id !== id))
+        }
+      }
+    } finally {
+      if (gen === openGen.current) setSwitching(false)
+    }
+  }, [user, project])
 
   const create = useCallback(async () => {
     const p = await api<ProjectInfo>('/api/projects', { method: 'POST', body: { name: 'Untitled' } })
-    setProjects((l) => [p, ...l])
+    setProjects((l) => {
+      const next = [p, ...l]
+      writeProjectOrder(user.id, next.map((x) => x.id))
+      return next
+    })
     await open(p.id)
-  }, [open])
+  }, [open, user.id])
 
   const importFp = useCallback(async (file: File) => {
-    const bundle = await parseProjectFile(file)
     await engine.flush().catch(() => {})
+    const buf = new Uint8Array(await file.arrayBuffer())
+    if (isWorkspaceArchive(buf)) {
+      const ws = parseWorkspaceFileBytes(buf)
+      if (ws.foundation.foundation) tokenStore.replace(ws.foundation.foundation as Parameters<typeof tokenStore.replace>[0])
+      if (ws.foundation.brand) brandStore.hydrate(ws.foundation.brand as Parameters<typeof brandStore.hydrate>[0])
+      await api('/api/settings/foundation', {
+        method: 'PUT',
+        body: { foundation: tokenStore.snapshot(), brand: brandStore.snapshot() },
+      }).catch(() => {})
+      const createdIds: string[] = []
+      for (const proj of ws.projects) {
+        const name = (proj.name || 'Imported').trim().slice(0, 80) || 'Imported'
+        const created = await api<ProjectInfo>('/api/projects', { method: 'POST', body: { name } })
+        await api(`/api/projects/${created.id}`, {
+          method: 'PUT',
+          body: { name, canvas: proj.canvas, meta: proj.meta, baseRev: 0 },
+        })
+        createdIds.push(created.id)
+      }
+      setProjects((l) => {
+        const imported = createdIds.map((id, i) => ({
+          id,
+          name: ws.projects[i]?.name || 'Imported',
+        }))
+        const next = [...imported, ...l.filter((x) => !createdIds.includes(x.id))]
+        writeProjectOrder(user.id, next.map((x) => x.id))
+        return next
+      })
+      await open(createdIds[0])
+      return
+    }
+    const bundle = await parseProjectFile(file)
     const name = (bundle.manifest.name || 'Imported').trim().slice(0, 80) || 'Imported'
     const created = await api<ProjectInfo>('/api/projects', { method: 'POST', body: { name } })
     await api(`/api/projects/${created.id}`, {
       method: 'PUT',
       body: { name, canvas: bundle.canvas, meta: bundle.meta, baseRev: 0 },
     })
-    setProjects((l) => [{ id: created.id, name: created.name }, ...l])
+    setProjects((l) => {
+      const next = [{ id: created.id, name: created.name }, ...l]
+      writeProjectOrder(user.id, next.map((x) => x.id))
+      return next
+    })
     await open(created.id)
-  }, [open])
+  }, [open, user.id])
 
   useEffect(() => {
     let cancelled = false
@@ -114,11 +183,18 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     }, 4000)
     ;(async () => {
       try {
-        await loadUserFoundation()
+        let foundationOk = await loadUserFoundation()
+        if (!foundationOk && !cancelled) foundationOk = await loadUserFoundation()
         if (cancelled) return
+        if (!foundationOk && !userFoundationReady()) {
+          setError('Could not load your Foundation settings. Check your connection and retry.')
+          return
+        }
         const { projects: list } = await api<{ projects: ProjectInfo[] }>('/api/projects')
         if (cancelled) return
-        setProjects(list)
+        const order = readProjectOrder(user.id)
+        setProjects(sortProjectsByOrder(list, order))
+        writeProjectOrder(user.id, sortProjectsByOrder(list, order).map((x) => x.id))
         let last = ''
         try { last = localStorage.getItem(lastKey(user)) || '' } catch { /* ignore */ }
         const id = list.find((p) => p.id === last)?.id || list[0]?.id
@@ -126,12 +202,25 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
         else await create()
       } catch (e: any) { if (!cancelled) setError(e.message) }
     })()
-    const hide = () => { if (document.visibilityState === 'hidden') void engine.flush() }
+    const hide = () => {
+      if (document.visibilityState === 'hidden') {
+        void engine.flush()
+        void flushUserFoundation()
+      }
+    }
+    const onLeave = () => {
+      void engine.flush()
+      void flushUserFoundation()
+    }
     document.addEventListener('visibilitychange', hide)
+    window.addEventListener('pagehide', onLeave)
+    window.addEventListener('beforeunload', onLeave)
     return () => {
       cancelled = true
       window.clearTimeout(slow)
       document.removeEventListener('visibilitychange', hide)
+      window.removeEventListener('pagehide', onLeave)
+      window.removeEventListener('beforeunload', onLeave)
       engine.detach()
       resetUserFoundationSession()
     }
@@ -159,7 +248,10 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
   const onMount = useCallback((editor: Editor) => {
     editor.user.updateUserPreferences({ colorScheme: 'system' })
     if (import.meta.env.DEV) { (window as any).__editor = editor; (window as any).__logos = logos; (window as any).__engine = engine; (window as any).__tokens = tokenStore; (window as any).__assets = assetStore }
-    editor.sideEffects.registerAfterDeleteHandler('shape', (shape) => { if (shape.type === 'browser-frame') closeConn(shape.id) })
+    editor.sideEffects.registerAfterDeleteHandler('shape', (shape) => {
+      if (shape.type === 'browser-frame') closeConn(shape.id)
+      else stripMemberFromAllSections(editor, shape.id)
+    })
     const fresh = engine.attach(editor, project!, () => {
       const ids = [...editor.getCurrentPageShapeIds()]
       if (ids.length) focusShapes(editor, ids)
@@ -171,20 +263,34 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
     }
   }, [project])
 
-  async function rename(name: string) {
-    engine.rename(name)
-    setProjects((l) => l.map((p) => (p.id === project?.id ? { ...p, name } : p)))
+  async function rename(id: string, name: string) {
+    await api(`/api/projects/${id}`, { method: 'PATCH', body: { name } })
+    setProjects((l) => l.map((p) => (p.id === id ? { ...p, name } : p)))
+    if (project?.id === id) engine.rename(name)
   }
 
-  async function remove() {
-    if (!project) return
-    const id = project.id
-    engine.detach(); setOpen(null)
+  function reorderProjects(ids: string[]) {
+    setProjects((list) => sortProjectsByOrder(list, ids))
+    writeProjectOrder(user.id, ids)
+  }
+
+  async function remove(id: string) {
+    const closingOpen = project?.id === id
+    if (closingOpen) {
+      engine.detach()
+      setOpen(null)
+    }
     await api(`/api/projects/${id}`, { method: 'DELETE' })
-    try { localStorage.removeItem(lastKey(user)) } catch { /* ignore */ }
+    if (closingOpen) {
+      try { localStorage.removeItem(lastKey(user)) } catch { /* ignore */ }
+    }
     const rest = projects.filter((p) => p.id !== id)
     setProjects(rest)
-    if (rest[0]) await open(rest[0].id); else await create()
+    writeProjectOrder(user.id, rest.map((p) => p.id))
+    if (closingOpen) {
+      if (rest[0]) await open(rest[0].id)
+      else await create()
+    }
   }
 
   async function signOut() {
@@ -226,14 +332,19 @@ export function Workspace({ user, onSignOut }: { user: User; onSignOut: () => vo
               user={user}
               projects={projects}
               currentId={project.id}
+              switching={switching}
+              switchError={switchError}
+              onDismissSwitchError={() => setSwitchError('')}
               onOpen={open}
               onNew={create}
               onRename={rename}
               onDelete={remove}
+              onReorder={reorderProjects}
               onSignOut={signOut}
               onImportFp={importFp}
             />
           </ShellTopRail>
+          <CanvasShortcuts onToggleShell={toggleZen} />
           <ImportProvider>
             <LeftShell collapsed={leftCollapsed} onToggleCollapsed={toggleLeft} />
             <RightShell

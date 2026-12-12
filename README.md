@@ -99,7 +99,7 @@ The Vite build is static; **auth, projects, chat, and settings need the Node API
    - **Do not set `ANTHROPIC_API_KEY` on Vercel** — production always requires each user to add their own key (Account menu → API key).
    - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` and/or `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`, with provider callback URLs like `https://your-deployment.vercel.app/api/auth/callback/google`.
    - `SECRETS_KEY` = a long random string (**required** — signs login cookies and encrypts user API keys; must stay stable across deploys).
-   - Optional but recommended: `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` (LibSQL) so projects and settings persist across serverless instances (without this, sign-in works but data may not stick between requests).
+   - **Strongly recommended on Vercel:** `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` (LibSQL). Without them, SQLite lives in `/tmp` per instance and projects or Foundation may appear to vanish between requests. `/api/health` reports `persistentDb: true` when Turso is active.
    - Font Awesome: use the free CDN (default), or set `FA_SECRET` to your Font Awesome **Kit** id at build time. Do not set `FA_PRO=1` on Vercel unless `public/fontawesome` is in the repo or you use a kit.
 3. Redeploy after changing env vars (env vars used by Vite, including `VITE_TLDRAW_LICENSE_KEY`, are baked in at **build** time — trigger a new deployment after adding them).
 

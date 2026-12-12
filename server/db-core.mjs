@@ -1,0 +1,2 @@
+export const MAX_PROJECTS_PER_USER = 100
+export const MAX_PROJECT_BYTES = 60_000_000

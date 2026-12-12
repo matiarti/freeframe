@@ -7,7 +7,7 @@ import { mockModel } from './mock-model.mjs'
 const KEY_A = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAwxyz'
 const KEY_B = 'sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBBBBBBq7r2'
 const used = []
-const s = startServer({
+const s = await startServer({
   port: 0, mock: true, dbPath: ':memory:', secret: 'test-secret',
   anthropic: async (body, key) => { used.push(key); return mockModel(body) },
   verifyKey: async (k) => (k.includes('REJECT') ? { ok: false } : k.includes('OFFLINE') ? { ok: false, unreachable: true } : { ok: true }),

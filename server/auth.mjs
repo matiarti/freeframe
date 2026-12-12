@@ -96,13 +96,13 @@ export function createAuth({ db, mock, getPublicUrl, getMockBase }) {
       }
     },
 
-    userFromRequest(req) {
+    async userFromRequest(req) {
       const raw = parseCookies(req.headers.cookie)[COOKIE]
       if (!raw) return null
       if (useSignedSessions()) {
         const u = userFromSessionCookie(raw)
         if (u) {
-          return db.upsertUser({
+          return await db.upsertUser({
             provider: u.provider,
             providerId: u.providerId,
             email: u.email,
@@ -111,7 +111,7 @@ export function createAuth({ db, mock, getPublicUrl, getMockBase }) {
           })
         }
       }
-      return db.userForToken(raw)
+      return await db.userForToken(raw)
     },
 
     login(req, res, id) {
@@ -147,8 +147,8 @@ export function createAuth({ db, mock, getPublicUrl, getMockBase }) {
         if (!profile.providerId) return fail('profile')
         if (!emailAllowed(profile)) return fail('not_allowed')
 
-        const user = db.upsertUser({ provider: id, ...profile })
-        const token = useSignedSessions() ? issueSessionCookie(user) : db.createSession(user.id)
+        const user = await db.upsertUser({ provider: id, ...profile })
+        const token = useSignedSessions() ? issueSessionCookie(user) : await db.createSession(user.id)
         redirect(res, '/', { 'set-cookie': [clear, cookie(COOKIE, token, { maxAge: 30 * 24 * 3600, secure: secure() })] })
       } catch (e) {
         console.error('[auth] sign-in failed:', e.message)
@@ -156,9 +156,9 @@ export function createAuth({ db, mock, getPublicUrl, getMockBase }) {
       }
     },
 
-    logout(req, res) {
+    async logout(req, res) {
       const raw = parseCookies(req.headers.cookie)[COOKIE]
-      if (raw && !raw.startsWith('v1.')) db.deleteSession(raw)
+      if (raw && !raw.startsWith('v1.')) await db.deleteSession(raw)
       res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': cookie(COOKIE, '', { maxAge: 0, secure: secure() }) })
       res.end('{"ok":true}')
     },

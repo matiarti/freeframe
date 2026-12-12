@@ -8,7 +8,7 @@ import { engine } from './persist'
 import { OPEN_KEY, useKeyStatus } from './ApiKey'
 import { api } from './api'
 import { getFocus, useInspect } from './inspect'
-import { applyOp, browserShapes, collectFrames, focusShapes, htmlFrames, placementFor, type Op } from './canvas'
+import { applyOp, browserShapes, collectFrames, collectSections, focusShapes, htmlFrames, placementFor, type Op } from './canvas'
 import { componentStore } from './componentStore'
 import { CANVAS_BOTTOM, CHAT_W, EDGE_INSET } from './layout'
 import { ShellCard } from './shellCard'
@@ -139,6 +139,7 @@ export function ChatPanel({ projectId, embedded, bare }: { projectId: string; em
         body: JSON.stringify({
           chatId: chatId.current, text: msg,
           frames: collectFrames(editor),
+          sections: collectSections(editor),
           browsers: browserShapes(editor).map((b) => ({ key: b.props.fid, url: '' })),
           selected: selected.map((s) => s.fid),
           focus: getFocus(editor),

@@ -71,6 +71,10 @@ export function LeftShell({
         <PageListPanel />
         <div className="mt-2 border-t border-zinc-800/80 pt-2">
           <CanvasToolsPanel />
+          <p className="mt-1.5 px-0.5 text-[10px] leading-snug text-zinc-500">
+            Select frames, then <span className="text-zinc-400">⌘S</span> to group into a section.{' '}
+            <span className="text-zinc-400">⌘\</span> toggles both sidebars.
+          </p>
         </div>
       </ShellAccordion>
 

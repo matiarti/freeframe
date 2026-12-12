@@ -8,6 +8,13 @@ import { componentStore } from './componentStore'
 import { emailTemplateStore } from './emailTemplateStore'
 import { emailProjectSettings } from './emailProjectSettings.ts'
 import { snapshotProjectMeta } from './projectFile.ts'
+import {
+  flushLocalProjectBackup,
+  restoreLocalBackup,
+  scheduleLocalProjectBackup,
+  shapeCountInSnapshot,
+  writeLocalBackup,
+} from './localProjectBackup.ts'
 
 export type ChatMsg = { id: number; role: 'user' | 'assistant' | 'event' | 'error' | 'usage'; text: string }
 export type SavedProject = { id: string; name: string; rev: number; canvas: any; meta: any; chat: { units: number } | null }
@@ -15,6 +22,14 @@ type Status = 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'conflict'
 export type SaveState = { status: Status; message: string }
 
 const DELAY = 1500
+
+function isBlankProject(p: SavedProject) {
+  if (p.canvas) return false
+  if (p.rev > 0) return false
+  const meta = p.meta
+  if (meta && typeof meta === 'object' && Object.keys(meta).length > 0) return false
+  return true
+}
 
 /**
  * Autosave for the open project: canvas + Foundation + logo + the chat transcript, sent as one document.
@@ -34,6 +49,7 @@ class Engine {
   private canvasTask: ReturnType<typeof setTimeout> | undefined
   private off: Array<() => void> = []
   private listeners = new Set<() => void>()
+  private lastSavedShapeCount = 0
 
   subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l) } }
   getState = () => this.state
@@ -64,7 +80,7 @@ class Engine {
       emailTemplateStore.hydrate(p.meta?.emailTemplates)
       emailProjectSettings.hydrate(p.meta?.email)
     } finally { this.hydrating = false }
-    const fresh = !p.canvas
+    const fresh = isBlankProject(p)
     if (p.canvas) {
       clearTimeout(this.canvasTask)
       this.hydrating = true
@@ -72,13 +88,18 @@ class Engine {
       this.canvasTask = setTimeout(() => {
         this.canvasTask = undefined
         try {
-          if (this.editor === editor && this.project?.id === p.id) loadSnapshot(editor.store, p.canvas)
+          if (this.editor === editor && this.project?.id === p.id) {
+            loadSnapshot(editor.store, p.canvas)
+            this.lastSavedShapeCount = shapeCountInSnapshot(p.canvas)
+          }
         } catch (e) {
           console.error('Could not restore canvas snapshot', e)
           this.set('error', 'Could not restore saved canvas — avoid editing until you reload or restore a backup.')
         }
         finally { this.hydrating = false; onCanvasRestored?.() }
       }, 0)
+    } else if (p.rev > 0) {
+      this.set('error', 'Saved canvas is missing on the server. Try reloading, or restore from a downloaded .fp backup.')
     }
     this.off = [
       editor.store.listen(() => this.dirty(), { source: 'user', scope: 'document' }),
@@ -106,9 +127,21 @@ class Engine {
   setMessages(m: ChatMsg[], spent: number) { this.messages = m; this.spent = spent; this.dirty() }
   rename(name: string) { if (this.project) { this.project.name = name; this.dirty() } }
 
+  async restoreFromLocalBackup(editor: Editor) {
+    const p = this.project
+    if (!p) return false
+    const ok = await restoreLocalBackup(editor, p.id)
+    if (!ok) return false
+    this.lastSavedShapeCount = shapeCountInSnapshot(getSnapshot(editor.store))
+    if (this.state.status === 'conflict') return true
+    this.dirty()
+    return true
+  }
+
   dirty() {
     if (this.hydrating || !this.project || this.state.status === 'conflict') return
     this.set('pending')
+    if (this.editor && this.project) scheduleLocalProjectBackup(this.project.id, this.editor)
     clearTimeout(this.timer)
     this.timer = setTimeout(() => void this.save(), DELAY)
   }
@@ -116,6 +149,7 @@ class Engine {
   /** Save right now if something is waiting (before switching project, signing out, or hiding the tab). */
   async flush() {
     clearTimeout(this.timer)
+    await flushLocalProjectBackup()
     if (this.state.status === 'pending' || this.state.status === 'error') await this.save()
     else if (this.inflight) await this.inflight
   }
@@ -128,10 +162,17 @@ class Engine {
     this.set('saving')
     this.inflight = (async () => {
       try {
+        const canvas = getSnapshot(editor.store)
+        const nextCount = shapeCountInSnapshot(canvas)
+        if (this.lastSavedShapeCount >= 2 && nextCount === 0) {
+          this.set('error', 'Blocked save: canvas looks empty. Restore from backup (Project menu) or keep editing.')
+          await writeLocalBackup(p.id, canvas)
+          return
+        }
         const r = await api<{ rev: number }>(`/api/projects/${p.id}`, {
           method: 'PUT',
           body: {
-            name: p.name, baseRev: p.rev, canvas: getSnapshot(editor.store),
+            name: p.name, baseRev: p.rev, canvas,
             meta: {
               ...snapshotProjectMeta(),
               ui: { messages: this.messages.slice(-300), spent: this.spent },
@@ -139,6 +180,8 @@ class Engine {
           },
         })
         p.rev = r.rev
+        this.lastSavedShapeCount = nextCount
+        void writeLocalBackup(p.id, canvas)
         if (this.project === p && this.state.status === 'saving') this.set('saved')
       } catch (e) {
         if (this.project !== p) return

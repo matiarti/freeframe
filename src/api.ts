@@ -5,13 +5,21 @@ export class ApiError extends Error {
 export const SIGNED_OUT = 'pf:signed-out'
 
 const API_TIMEOUT_MS = 12_000
+const LONG_API_TIMEOUT_MS = 120_000
+
+function timeoutFor(path: string, method: string) {
+  if (method === 'GET' && /^\/api\/projects\/[^/]+$/.test(path)) return LONG_API_TIMEOUT_MS
+  if (method === 'PUT' && /^\/api\/projects\/[^/]+$/.test(path)) return LONG_API_TIMEOUT_MS
+  return API_TIMEOUT_MS
+}
 
 /** JSON fetch against our own server. A 401 anywhere means the session ended, so the app falls back to the login screen. */
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
   const method = opts.method || 'GET'
   const hasBody = method !== 'GET' && method !== 'DELETE'
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS)
+  const ms = timeoutFor(path, method)
+  const timer = setTimeout(() => ctrl.abort(), ms)
   let r: Response
   try {
     r = await fetch(path, {

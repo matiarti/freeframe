@@ -108,9 +108,9 @@ export function requireUserKey() {
   return process.env.REQUIRE_USER_KEY === '1' || process.env.VERCEL === '1'
 }
 
-export function startServer({ port = Number(process.env.PORT) || 8787, mock = process.env.MOCK === '1', dbPath = process.env.DATABASE_PATH || (process.env.VERCEL ? '/tmp/funnypapers/app.db' : 'data/app.db'), publicUrl, anthropic = null, verifyKey = verifyWithAnthropic, secret, listen = true } = {}) {
+export async function startServer({ port = Number(process.env.PORT) || 8787, mock = process.env.MOCK === '1', dbPath = process.env.DATABASE_PATH || (process.env.VERCEL ? '/tmp/funnypapers/app.db' : 'data/app.db'), publicUrl, anthropic = null, verifyKey = verifyWithAnthropic, secret, listen = true } = {}) {
   const send = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)) }
-  const db = openDb(dbPath)
+  const db = await openDb(dbPath)
   const vault = createVault({ dbPath, secret })
   const fakeModel = mock && !anthropic // the built-in mock model; a custom `anthropic` function (tests) behaves like the real API: it needs a key
   let server
@@ -123,8 +123,8 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
   const mockIdp = mock ? createMockIdp({ getPublicUrl }) : null
   const requireOwn = requireUserKey
   /** The key this user's chats run on: their own first; the server's .env key only when allowed (local dev). */
-  const keyFor = (userId) => {
-    const k = db.getUserKey(userId)
+  const keyFor = async (userId) => {
+    const k = await db.getUserKey(userId)
     const own = k ? vault.decrypt(k.enc, userId) : null
     return own || (requireOwn() ? null : process.env.ANTHROPIC_API_KEY || null)
   }
@@ -144,6 +144,7 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
       // ---- public ----
       if (req.method === 'GET' && path === '/api/health') {
         const lk = (process.env.TLDRAW_LICENSE_KEY || process.env.VITE_TLDRAW_LICENSE_KEY || '').trim()
+        const persistentDb = db.driver === 'libsql' || !!(process.env.TURSO_DATABASE_URL || '').trim()
         return send(res, 200, {
           ok: true,
           mock,
@@ -151,6 +152,8 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
           browsers: sessions.size,
           chatTools: CHAT_TOOL_NAMES,
           tldrawLicenseKey: lk || undefined,
+          persistentDb,
+          dbDriver: db.driver,
         })
       }
       if (mockIdp && path.startsWith('/api/mock-idp/')) return mockIdp(req, res, url, readForm)
@@ -158,17 +161,20 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
       let m
       if (req.method === 'GET' && (m = /^\/api\/auth\/login\/(\w+)$/.exec(path))) return auth.login(req, res, m[1])
       if (req.method === 'GET' && (m = /^\/api\/auth\/callback\/(\w+)$/.exec(path))) return auth.callback(req, res, m[1], url)
-      if (req.method === 'POST' && path === '/api/auth/logout') return auth.logout(req, res)
+      if (req.method === 'POST' && path === '/api/auth/logout') return await auth.logout(req, res)
 
       // ---- everything below needs a signed-in user ----
-      const user = auth.userFromRequest(req)
+      const user = await auth.userFromRequest(req)
       if (!user) return send(res, 401, { error: 'sign in required' })
       if (req.method === 'GET' && path === '/api/me') return send(res, 200, { user })
 
       // each user can bring their own Anthropic API key: their chats then use (and bill) their own account. Never sent back.
       if (path === '/api/settings/key') {
-        const status = () => { const k = db.getUserKey(user.id); return { hasKey: !!k, last4: k?.last4 || null, serverKey: !!process.env.ANTHROPIC_API_KEY && !requireOwn(), requireOwn: requireOwn(), mock: fakeModel } }
-        if (req.method === 'GET') return send(res, 200, status())
+        const status = async () => {
+          const k = await db.getUserKey(user.id)
+          return { hasKey: !!k, last4: k?.last4 || null, serverKey: !!process.env.ANTHROPIC_API_KEY && !requireOwn(), requireOwn: requireOwn(), mock: fakeModel }
+        }
+        if (req.method === 'GET') return send(res, 200, await status())
         if (req.method === 'PUT') {
           const key = String((await readJson(req, 10_000)).key || '').trim()
           if (!KEY_RE.test(key)) return send(res, 400, { error: 'That does not look like an Anthropic API key (it starts with sk-ant-).' })
@@ -177,16 +183,16 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
             if (v.unreachable) return send(res, 502, { error: 'Could not reach Anthropic to check the key. Try again.' })
             if (!v.ok) return send(res, 400, { error: 'Anthropic rejected this key.' })
           }
-          db.setUserKey(user.id, vault.encrypt(key, user.id), key.slice(-4))
-          return send(res, 200, status())
+          await db.setUserKey(user.id, vault.encrypt(key, user.id), key.slice(-4))
+          return send(res, 200, await status())
         }
-        if (req.method === 'DELETE') { db.deleteUserKey(user.id); return send(res, 200, status()) }
+        if (req.method === 'DELETE') { await db.deleteUserKey(user.id); return send(res, 200, await status()) }
       }
 
       // foundation + logo: one per user, shared across projects (not lost when switching canvases)
       if (path === '/api/settings/foundation') {
         if (req.method === 'GET') {
-          const row = db.getUserFoundation(user.id)
+          const row = await db.getUserFoundation(user.id)
           return send(res, 200, { foundation: row?.foundation ?? null, brand: row?.brand ?? null })
         }
         if (req.method === 'PUT') {
@@ -194,16 +200,19 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
           const foundation = b.foundation != null && typeof b.foundation === 'object' && !Array.isArray(b.foundation) ? b.foundation : null
           const brand = b.brand != null && typeof b.brand === 'object' && !Array.isArray(b.brand) ? b.brand : null
           if (!foundation && !brand) return send(res, 400, { error: 'foundation or brand required' })
-          db.setUserFoundation(user.id, { foundation, brand })
+          await db.setUserFoundation(user.id, { foundation, brand })
           return send(res, 200, { ok: true })
         }
       }
 
       // projects: every query is scoped to the user, so another user's id is indistinguishable from a missing one
       if (path === '/api/projects') {
-        if (req.method === 'GET') return send(res, 200, { projects: db.listProjects(user.id).map((p) => ({ id: p.id, name: p.name, updatedAt: p.updated_at })) })
+        if (req.method === 'GET') {
+          const list = await db.listProjects(user.id)
+          return send(res, 200, { projects: list.map((p) => ({ id: p.id, name: p.name, updatedAt: p.updated_at })) })
+        }
         if (req.method === 'POST') {
-          const p = db.createProject(user.id, (await readJson(req, 10_000)).name)
+          const p = await db.createProject(user.id, (await readJson(req, 10_000)).name)
           return p ? send(res, 201, p) : send(res, 409, { error: 'Project limit reached. Delete one first.' })
         }
       }
@@ -211,23 +220,23 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
         const id = m[1]
         if (!UUID.test(id)) return send(res, 404, { error: 'not found' })
         if (req.method === 'GET') {
-          const p = db.getProject(id, user.id)
+          const p = await db.getProject(id, user.id)
           if (!p) return send(res, 404, { error: 'not found' })
           return send(res, 200, { id: p.id, name: p.name, rev: p.rev, canvas: p.canvas, meta: p.meta, chat: p.chat ? { units: p.chat.units || 0 } : null })
         }
         if (req.method === 'PUT') {
           const b = await readJson(req, MAX_PROJECT_BYTES)
           if (!Number.isInteger(b.baseRev)) return send(res, 400, { error: 'baseRev required' })
-          const r = db.saveProject(id, user.id, { name: b.name, canvas: b.canvas, meta: b.meta, baseRev: b.baseRev })
+          const r = await db.saveProject(id, user.id, { name: b.name, canvas: b.canvas, meta: b.meta, baseRev: b.baseRev })
           if (r.status === 404) return send(res, 404, { error: 'not found' })
           return send(res, r.status, r.status === 200 ? { rev: r.rev } : { error: 'This project was changed in another tab or window.', rev: r.rev })
         }
         if (req.method === 'PATCH') {
           const name = String((await readJson(req, 10_000)).name || '').trim()
-          return db.renameProject(id, user.id, name || 'Untitled') ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not found' })
+          return (await db.renameProject(id, user.id, name || 'Untitled')) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not found' })
         }
         if (req.method === 'DELETE') {
-          if (!db.deleteProject(id, user.id)) return send(res, 404, { error: 'not found' })
+          if (!(await db.deleteProject(id, user.id))) return send(res, 404, { error: 'not found' })
           resetChat(id)
           for (const [k, s] of sessions) if (k.startsWith(`${user.id}:${id}:`)) s.close()
           return send(res, 200, { ok: true })
@@ -237,24 +246,24 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
       // chat: the project id is the chat id, so history survives reloads and server restarts
       if (req.method === 'POST' && path === '/api/chat/reset') {
         const id = String((await readJson(req, 10_000)).chatId)
-        if (!UUID.test(id) || !db.ownsProject(id, user.id)) return send(res, 404, { error: 'not found' })
+        if (!UUID.test(id) || !(await db.ownsProject(id, user.id))) return send(res, 404, { error: 'not found' })
         resetChat(id)
-        db.saveChat(id, user.id, null)
+        await db.saveChat(id, user.id, null)
         return send(res, 200, { ok: true })
       }
       if (req.method === 'POST' && path === '/api/chat') {
         const body = await readJson(req)
         const id = String(body.chatId)
-        if (!UUID.test(id) || !db.ownsProject(id, user.id)) return send(res, 404, { error: 'not found' })
+        if (!UUID.test(id) || !(await db.ownsProject(id, user.id))) return send(res, 404, { error: 'not found' })
         if (running.has(id)) return send(res, 409, { error: 'A reply is already in progress for this project.' })
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' })
         const emit = (e) => res.write(JSON.stringify(e) + '\n')
-        const apiKey = fakeModel ? null : keyFor(user.id)
+        const apiKey = fakeModel ? null : await keyFor(user.id)
         if (!fakeModel && !apiKey) { emit({ type: 'error', message: 'Add your Anthropic API key first: Account menu → API key. Your chats then run on your own account.' }); return res.end() }
         running.add(id)
         try {
           if (!chats.has(id)) {
-            const saved = db.getChat(id, user.id)
+            const saved = await db.getChat(id, user.id)
             if (saved) {
               repairHistory(saved.messages)
               chats.set(id, saved)
@@ -273,7 +282,7 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
         } finally {
           running.delete(id)
           const c = chats.get(id)
-          if (c) db.saveChat(id, user.id, c)
+          if (c) await db.saveChat(id, user.id, c)
         }
         return res.end()
       }
@@ -289,14 +298,19 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
   // Live browser: one WebSocket per canvas browser shape. Same rules as HTTP: local host, same origin, signed in, owns the project.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8_000_000 })
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url, 'http://x')
-    const reject = (line) => { socket.write(`HTTP/1.1 ${line}\r\n\r\n`); socket.destroy() }
-    if (url.pathname !== '/api/browser' || !allowed(req) || !sameOrigin(req)) return reject('403 Forbidden')
-    const user = auth.userFromRequest(req)
-    if (!user) return reject('401 Unauthorized')
-    const project = url.searchParams.get('project') || ''
-    if (!UUID.test(project) || !db.ownsProject(project, user.id)) return reject('404 Not Found')
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, url, user, project))
+    void (async () => {
+      const url = new URL(req.url, 'http://x')
+      const reject = (line) => { socket.write(`HTTP/1.1 ${line}\r\n\r\n`); socket.destroy() }
+      if (url.pathname !== '/api/browser' || !allowed(req) || !sameOrigin(req)) return reject('403 Forbidden')
+      const user = await auth.userFromRequest(req)
+      if (!user) return reject('401 Unauthorized')
+      const project = url.searchParams.get('project') || ''
+      if (!UUID.test(project) || !(await db.ownsProject(project, user.id))) return reject('404 Not Found')
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, url, user, project))
+    })().catch((e) => {
+      console.error('[browser upgrade]', e)
+      socket.destroy()
+    })
   })
   wss.on('connection', async (ws, url, user, project) => {
     const key = skey(user.id, project, (url.searchParams.get('key') || 'b' + Date.now()).replace(/[^\w-]/g, '').slice(0, 20))
@@ -315,11 +329,11 @@ export function startServer({ port = Number(process.env.PORT) || 8787, mock = pr
     server.listen(port, '127.0.0.1', () => console.log(`api on 127.0.0.1:${server.address().port} ${mock ? '(MOCK model + mock sign-in)' : '(Anthropic)'}`))
   }
   server.db = db
-  server.stop = async () => { wss.close(); server.close(); await closeBrowser(); db.close() }
+  server.stop = async () => { wss.close(); server.close(); await closeBrowser(); await db.close() }
   return server
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const s = startServer()
+  const s = await startServer()
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { await s.stop(); process.exit(0) })
 }

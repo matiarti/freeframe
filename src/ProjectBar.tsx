@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditor } from 'tldraw'
 import { Badge, Button, Callout, Dropdown, Heading, Input, Modal, Text, Tooltip } from '@fluxui-dev/react'
-import { PlusIcon } from '@fluxui-dev/react/icons'
+import { PlusIcon, XMarkIcon } from '@fluxui-dev/react/icons'
+import { useListDragReorder } from './listDragReorder'
+import { readProjectOrder, reorderIds } from './projectOrder'
+import { api } from './api'
 import { htmlFrames } from './canvas'
 import { componentStore } from './componentStore'
 import { applyEmailProjectMigration, migrateEmailProjectData, type EmailMigrateReport } from './emailProjectMigrate'
 import { ShellCard } from './shellCard'
-import { downloadProjectFile } from './projectFile'
-import { engine } from './persist'
+import { downloadProjectFile, resolveExportCanvas, snapshotProjectMeta } from './projectFile'
+import { downloadWorkspaceFile, stripProjectMetaUi } from './workspaceFile'
+import { engine, type SavedProject } from './persist'
+import { readLocalBackup, flushLocalProjectBackup } from './localProjectBackup'
+import { flushUserFoundation } from './userFoundation'
 import { AccountMenu, type User } from './Auth'
 import { ApiKeyDialog, OPEN_KEY } from './ApiKey'
 
@@ -18,7 +24,10 @@ const COLOR = { idle: 'zinc', pending: 'amber', saving: 'amber', saved: 'green',
 
 export function ProjectBar(p: {
   user: User; projects: ProjectInfo[]; currentId: string
-  onOpen: (id: string) => void; onNew: () => void; onRename: (name: string) => void; onDelete: () => void; onSignOut: () => void
+  switching?: boolean; switchError?: string; onDismissSwitchError?: () => void
+  onOpen: (id: string) => void; onNew: () => void
+  onRename: (id: string, name: string) => void; onDelete: (id: string) => void; onReorder?: (ids: string[]) => void
+  onSignOut: () => void
   onImportFp?: (file: File) => Promise<void>
   /** @deprecated use variant */
   embedded?: boolean
@@ -28,15 +37,33 @@ export function ProjectBar(p: {
   const current = p.projects.find((x) => x.id === p.currentId)
   const [draftName, setDraftName] = useState(current?.name ?? '')
   const [renaming, setRenaming] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const tabStripRef = useRef<HTMLDivElement>(null)
+  const skipTabClick = useRef(false)
   const [keyOpen, setKeyOpen] = useState(false)
   const [migrateOpen, setMigrateOpen] = useState(false)
   const [migratePreview, setMigratePreview] = useState<EmailMigrateReport | null>(null)
+  const [exportBusy, setExportBusy] = useState(false)
   const [importBusy, setImportBusy] = useState(false)
   const [importError, setImportError] = useState('')
+  const [localBackupAt, setLocalBackupAt] = useState<number | null>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const editor = useEditor()
+
+  useEffect(() => {
+    let gone = false
+    void readLocalBackup(p.currentId).then((row) => {
+      if (!gone) setLocalBackupAt(row?.savedAt ?? null)
+    })
+    const off = engine.subscribe(() => {
+      void readLocalBackup(p.currentId).then((row) => {
+        if (!gone) setLocalBackupAt(row?.savedAt ?? null)
+      })
+    })
+    return () => { gone = true; off() }
+  }, [p.currentId])
 
   const refreshMigratePreview = useCallback(() => {
     const frames = htmlFrames(editor).map((s) => ({
@@ -62,14 +89,69 @@ export function ProjectBar(p: {
   }, [renaming])
   useEffect(() => { const o = () => setKeyOpen(true); window.addEventListener(OPEN_KEY, o); return () => window.removeEventListener(OPEN_KEY, o) }, [])
 
-  function commitName() {
+  const projectIds = p.projects.map((x) => x.id)
+
+  const exportAllProjects = useCallback(async () => {
+    if (exportBusy || p.projects.length === 0) return
+    setExportBusy(true)
+    try {
+      await engine.flush()
+      await flushUserFoundation()
+      await flushLocalProjectBackup()
+      const savedOrder = readProjectOrder(p.user.id).filter((id) => projectIds.includes(id))
+      const projectOrder = [...savedOrder, ...projectIds.filter((id) => !savedOrder.includes(id))]
+      const payloads = await Promise.all(
+        p.projects.map(async (proj) => {
+          if (proj.id === p.currentId) {
+            return {
+              id: proj.id,
+              name: proj.name,
+              canvas: await resolveExportCanvas(editor, proj.id),
+              meta: snapshotProjectMeta(),
+            }
+          }
+          const full = await api<SavedProject>(`/api/projects/${proj.id}`)
+          return {
+            id: full.id,
+            name: full.name,
+            canvas: full.canvas,
+            meta: stripProjectMetaUi(full.meta),
+          }
+        }),
+      )
+      const label = p.projects.length === 1 ? (current?.name || 'project') : `${p.user.name || 'My'} workspace`
+      downloadWorkspaceFile(label, projectOrder, payloads)
+    } finally {
+      setExportBusy(false)
+    }
+  }, [current?.name, editor, exportBusy, p.currentId, p.projects, p.user.id, p.user.name, projectIds])
+
+  const onTabReorder = useCallback(
+    (fromId: string, toId: string, where: 'before' | 'after') => {
+      if (!p.onReorder) return
+      p.onReorder(reorderIds(projectIds, fromId, toId, where))
+    },
+    [p.onReorder, projectIds],
+  )
+
+  const tabDrag = useListDragReorder({
+    containerRef: tabStripRef,
+    enabled: !!p.onReorder && p.projects.length > 1,
+    axis: 'x',
+    onDrop: onTabReorder,
+  })
+
+  function commitName(forId?: string) {
+    const id = forId ?? renamingId ?? p.currentId
+    const proj = p.projects.find((x) => x.id === id)
     setRenaming(false)
+    setRenamingId(null)
     const next = draftName.trim()
-    if (!next || next === current?.name) {
-      setDraftName(current?.name ?? '')
+    if (!next || next === proj?.name) {
+      setDraftName(proj?.name ?? current?.name ?? '')
       return
     }
-    p.onRename(next)
+    p.onRename(id, next)
   }
 
   const variant = p.variant ?? (p.embedded ? 'panel' : 'floating')
@@ -77,19 +159,33 @@ export function ProjectBar(p: {
   const browserTabs = (
     <div className="flex h-full min-w-0 flex-1 items-end">
       <div
+        ref={tabStripRef}
         className="pf-tab-strip flex h-full min-w-0 items-end overflow-x-auto px-2.5"
         role="tablist"
         aria-label="Projects"
       >
         {p.projects.map((proj) => {
           const active = proj.id === p.currentId
+          const renamingTab = renamingId === proj.id || (active && renaming && !renamingId)
           return (
             <div
               key={proj.id}
               data-active={active ? 'true' : 'false'}
-              className="pf-browser-tab flex min-w-[7.5rem] max-w-[13rem] shrink-0 items-center transition-colors"
+              className={[
+                'pf-browser-tab group flex min-w-[7.5rem] max-w-[13rem] shrink-0 items-center transition-colors',
+                tabDrag.dropMarker(proj.id),
+              ].join(' ')}
+              {...tabDrag.rowProps(proj.id, !!p.onReorder && !renamingTab)}
+              onDragStart={(e) => {
+                tabDrag.rowProps(proj.id).onDragStart(e)
+                skipTabClick.current = false
+              }}
+              onDragEnd={(e) => {
+                tabDrag.rowProps(proj.id).onDragEnd()
+                skipTabClick.current = true
+              }}
             >
-              {active && renaming ? (
+              {renamingTab ? (
                 <div className="flex w-full items-center gap-1.5 px-2.5">
                   <span
                     className="size-1.5 shrink-0 rounded-full"
@@ -104,38 +200,60 @@ export function ProjectBar(p: {
                     placeholder="Untitled"
                     className="min-w-0 flex-1 rounded bg-zinc-900 px-1 py-0.5 text-xs font-medium text-zinc-50 outline-none ring-1 ring-zinc-700"
                     onChange={(e) => setDraftName(e.target.value)}
-                    onBlur={commitName}
+                    onBlur={() => commitName(proj.id)}
                     onKeyDown={(e) => {
                       e.stopPropagation()
-                      if (e.key === 'Enter') { e.preventDefault(); commitName() }
-                      if (e.key === 'Escape') { setDraftName(current?.name ?? ''); setRenaming(false) }
+                      if (e.key === 'Enter') { e.preventDefault(); commitName(proj.id) }
+                      if (e.key === 'Escape') { setDraftName(proj.name ?? ''); setRenaming(false); setRenamingId(null) }
                     }}
                   />
                 </div>
               ) : (
-                <Tooltip content={active ? `${proj.name || 'Untitled'} · Double-click to rename` : (proj.name || 'Untitled')}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-testid={active ? 'project-tab-active' : undefined}
-                    onClick={() => { if (!active) p.onOpen(proj.id) }}
-                    onDoubleClick={() => { if (active) setRenaming(true) }}
-                    className={[
-                      'flex h-full w-full min-w-0 items-center gap-2 px-3 text-left text-xs font-medium transition-colors',
-                      active ? 'text-zinc-50' : 'text-zinc-400 hover:text-zinc-200',
-                    ].join(' ')}
-                  >
-                    {active && (
-                      <span
-                        className="size-1.5 shrink-0 rounded-full"
-                        style={{ background: 'var(--pf-accent)' }}
-                        aria-hidden
-                      />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{proj.name || 'Untitled'}</span>
-                  </button>
-                </Tooltip>
+                <>
+                  <Tooltip content={`${proj.name || 'Untitled'} · Drag to reorder`}>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={active ? 'project-tab-active' : undefined}
+                      onClick={() => {
+                        if (skipTabClick.current) { skipTabClick.current = false; return }
+                        if (!active && !p.switching) p.onOpen(proj.id)
+                      }}
+                      onDoubleClick={(e) => {
+                        e.preventDefault()
+                        setRenamingId(proj.id)
+                        setRenaming(true)
+                        setDraftName(proj.name ?? '')
+                      }}
+                      className={[
+                        'flex h-full min-w-0 flex-1 items-center gap-1.5 pl-3 pr-1 text-left text-xs font-medium transition-colors',
+                        active ? 'text-zinc-50' : 'text-zinc-400 hover:text-zinc-200',
+                      ].join(' ')}
+                    >
+                      {active && (
+                        <span
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{ background: 'var(--pf-accent)' }}
+                          aria-hidden
+                        />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">{proj.name || 'Untitled'}</span>
+                    </button>
+                  </Tooltip>
+                  {!p.switching && (
+                    <Tooltip content="Close project">
+                      <button
+                        type="button"
+                        aria-label={`Delete ${proj.name || 'Untitled'}`}
+                        className="mr-1.5 flex size-5 shrink-0 items-center justify-center rounded text-zinc-500 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-zinc-800 hover:text-zinc-200"
+                        onClick={(e) => { e.stopPropagation(); setDeletingId(proj.id) }}
+                      >
+                        <XMarkIcon className="size-3" aria-hidden />
+                      </button>
+                    </Tooltip>
+                  )}
+                </>
               )}
             </div>
           )
@@ -169,7 +287,7 @@ export function ProjectBar(p: {
               role="tab"
               aria-selected={active}
               data-testid={active ? 'project-tab-active' : undefined}
-              onClick={() => { if (!active) p.onOpen(proj.id) }}
+              onClick={() => { if (!active && !p.switching) p.onOpen(proj.id) }}
               className={[
                 'max-w-[6.5rem] shrink-0 truncate rounded-md px-2 py-1 text-left text-[11px] font-medium transition-colors',
                 active ? 'pf-segment-active ring-1' : 'text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200',
@@ -192,9 +310,9 @@ export function ProjectBar(p: {
       placeholder="Untitled"
       className="border-zinc-800! bg-zinc-950! text-[15px]! font-semibold tracking-tight text-zinc-50! shadow-none!"
       onChange={(e: any) => setDraftName(e.target.value)}
-      onBlur={commitName}
+      onBlur={() => commitName(p.currentId)}
       onKeyDown={(e: any) => {
-        if (e.key === 'Enter') { e.preventDefault(); commitName(); (e.target as HTMLInputElement).blur() }
+        if (e.key === 'Enter') { e.preventDefault(); commitName(p.currentId); (e.target as HTMLInputElement).blur() }
         if (e.key === 'Escape') { setDraftName(current?.name ?? ''); (e.target as HTMLInputElement).blur() }
       }}
     />
@@ -222,23 +340,50 @@ export function ProjectBar(p: {
         </Dropdown.Trigger>
         <Dropdown.Menu>
           {variant === 'rail' && (
-            <Dropdown.Item onClick={() => setRenaming(true)}>
+            <Dropdown.Item
+              onClick={() => {
+                setRenamingId(p.currentId)
+                setRenaming(true)
+                setDraftName(current?.name ?? '')
+              }}
+            >
               Rename project
             </Dropdown.Item>
           )}
           <Dropdown.Item
             data-testid="export-fp"
+            disabled={exportBusy}
             onClick={() => {
-              void engine.flush().then(() => downloadProjectFile(editor, current?.name || 'Untitled'))
+              void (async () => {
+                await engine.flush()
+                await flushUserFoundation()
+                await flushLocalProjectBackup()
+                await downloadProjectFile(editor, current?.name || 'Untitled', p.currentId)
+              })()
             }}
           >
             Download project (.fp)…
           </Dropdown.Item>
+          {p.projects.length > 1 ? (
+            <Dropdown.Item data-testid="export-workspace-fp" disabled={exportBusy} onClick={() => void exportAllProjects()}>
+              Download all projects (.fp)…
+            </Dropdown.Item>
+          ) : null}
           <Dropdown.Item
             data-testid="import-fp"
             onClick={() => importInputRef.current?.click()}
           >
             Import project (.fp)…
+          </Dropdown.Item>
+          <Dropdown.Item
+            data-testid="restore-local-backup"
+            disabled={!localBackupAt}
+            onClick={() => {
+              void engine.restoreFromLocalBackup(editor)
+            }}
+          >
+            Restore browser backup…
+            {localBackupAt ? ` (${new Date(localBackupAt).toLocaleString()})` : ''}
           </Dropdown.Item>
           <Dropdown.Item
             onClick={() => {
@@ -248,7 +393,7 @@ export function ProjectBar(p: {
           >
             Tune up email project…
           </Dropdown.Item>
-          <Dropdown.Item variant="danger" onClick={() => setDeleting(true)}>Delete project…</Dropdown.Item>
+          <Dropdown.Item variant="danger" onClick={() => setDeletingId(p.currentId)}>Delete project…</Dropdown.Item>
         </Dropdown.Menu>
       </Dropdown>
       <AccountMenu user={p.user} onSignOut={p.onSignOut} onApiKey={() => setKeyOpen(true)} />
@@ -276,6 +421,28 @@ export function ProjectBar(p: {
         </div>
       </div>
     )
+
+  const switchFailed = !!p.switchError && (
+    variant === 'rail' ? (
+      <div className="pointer-events-auto absolute left-[var(--pf-shell-left)] right-[var(--pf-shell-right)] top-[var(--pf-shell-content-top,64px)] z-[375] flex justify-center px-1">
+        <div className="w-full max-w-lg">
+          <Callout
+            variant="danger"
+            heading="Could not open project"
+            text={p.switchError}
+            actions={
+              <>
+                <Button size="sm" variant="ghost" onClick={() => p.onDismissSwitchError?.()}>Dismiss</Button>
+                <Button size="sm" onClick={() => location.reload()}>Reload</Button>
+              </>
+            }
+          />
+        </div>
+      </div>
+    ) : (
+      <Callout className="mt-2" variant="danger" heading="Could not open project" text={p.switchError} actions={<Button size="sm" onClick={() => p.onDismissSwitchError?.()}>Dismiss</Button>} />
+    )
+  )
 
   const conflict = st.status === 'conflict' && (
     variant === 'rail' ? (
@@ -341,6 +508,7 @@ export function ProjectBar(p: {
         </div>
       )}
 
+      {switchFailed}
       {conflict}
 
       <Modal open={migrateOpen} onOpenChange={(o) => { setMigrateOpen(o); if (o) refreshMigratePreview() }}>
@@ -387,13 +555,22 @@ export function ProjectBar(p: {
         </div>
       </Modal>
 
-      <Modal open={deleting} onOpenChange={setDeleting}>
+      <Modal open={!!deletingId} onOpenChange={(o) => { if (!o) setDeletingId(null) }}>
         <div className="flex flex-col gap-3">
-          <Heading size="base">Delete “{current?.name}”?</Heading>
+          <Heading size="base">Delete “{p.projects.find((x) => x.id === deletingId)?.name || 'Untitled'}”?</Heading>
           <Text variant="subtle">The canvas, Foundation, logo and chat history are removed permanently.</Text>
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setDeleting(false)}>Cancel</Button>
-            <Button variant="primary" onClick={() => { setDeleting(false); p.onDelete() }}>Delete</Button>
+            <Button variant="ghost" onClick={() => setDeletingId(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                const id = deletingId
+                setDeletingId(null)
+                if (id) p.onDelete(id)
+              }}
+            >
+              Delete
+            </Button>
           </div>
         </div>
       </Modal>

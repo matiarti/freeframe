@@ -6,10 +6,12 @@ import { assetStore } from './assets'
 import { componentStore, type ComponentDef } from './componentStore'
 import { tokenStore, type Tokens } from './tokens'
 import { MIN_FRAME_H } from './frameSizing'
+import { createSectionForMemberFids, sectionShapes } from './sections'
 
 export const GAP = 40
 
 export type FrameInfo = { key: string; title: string; w: number; h: number; x: number; y: number; html: string; digest: string; raw: boolean; shot?: string }
+export type SectionInfo = { key: string; title: string; members: string[] }
 
 export const htmlFrames = (editor: Editor) => editor.getCurrentPageShapes().filter((s) => s.type === 'html-frame') as HtmlFrameShape[]
 export const browserShapes = (editor: Editor) => editor.getCurrentPageShapes().filter((s) => s.type === 'browser-frame') as BrowserShape[]
@@ -28,6 +30,31 @@ export function collectFrames(editor: Editor): FrameInfo[] {
     const { fid, title, w, h, html, digest, raw, shot } = s.props
     return { key: fid, title, w, h, x: s.x, y: s.y, raw, digest, ...(raw && shot ? { shot } : {}), html: raw && (digest || html.length > 300_000) ? '' : html }
   })
+}
+
+export function collectSections(editor: Editor): SectionInfo[] {
+  return sectionShapes(editor).map((s) => ({
+    key: s.props.sid,
+    title: s.props.title,
+    members: s.props.memberIds
+      .map((id) => {
+        const sh = editor.getShape(id as TLShapeId)
+        if (!sh || (sh.type !== 'html-frame' && sh.type !== 'browser-frame')) return ''
+        return (sh.props as { fid: string }).fid
+      })
+      .filter(Boolean),
+  }))
+}
+
+export function deleteFramesByFid(editor: Editor, fids: string[]) {
+  const ids: TLShapeId[] = []
+  for (const fid of fids) {
+    const s = htmlFrames(editor).find((f) => f.props.fid === fid)
+      ?? browserShapes(editor).find((b) => b.props.fid === fid)
+    if (s) ids.push(s.id)
+  }
+  if (ids.length) editor.deleteShapes(ids)
+  return ids.length
 }
 
 export function placementFor(editor: Editor) {
@@ -50,6 +77,8 @@ export type Op =
   | { type: 'delete_component'; id: string }
   | { type: 'rename_component'; id: string; name: string }
   | { type: 'update_foundation'; patch: Partial<Tokens> }
+  | { type: 'delete_frames'; ids: string[] }
+  | { type: 'create_sections'; sections: { title: string; members: string[] }[] }
 
 export function applyOp(editor: Editor, op: Op, cursor: ReturnType<typeof placementFor>) {
   if (op.type === 'create_component') {
@@ -121,6 +150,21 @@ export function applyOp(editor: Editor, op: Op, cursor: ReturnType<typeof placem
     editor.updateShape({ id: target.id, type: 'html-frame', props: { html: op.html } } as any)
     cursor.touched.push(target.id)
     return `Edited ${op.key} “${target.props.title}”`
+  }
+  if (op.type === 'delete_frames') {
+    const n = deleteFramesByFid(editor, op.ids)
+    return n ? `Deleted ${n} frame(s): ${op.ids.join(', ')}` : `No frames deleted (${op.ids.join(', ')})`
+  }
+  if (op.type === 'create_sections') {
+    const made: string[] = []
+    for (const sec of op.sections) {
+      const shape = createSectionForMemberFids(editor, sec.members, sec.title)
+      if (shape) {
+        made.push(`${shape.props.sid} “${shape.props.title}” (${sec.members.join(', ')})`)
+        cursor.touched.push(shape.id)
+      }
+    }
+    return made.length ? `Created section(s): ${made.join('; ')}` : 'No sections created (check member frame ids).'
   }
   return 'Unknown op'
 }
