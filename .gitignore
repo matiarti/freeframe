@@ -3,4 +3,7 @@ dist
 .env
 .browser-profile
 data/
+e2e/.data/
+playwright-report/
+test-results/
 public/fontawesome/

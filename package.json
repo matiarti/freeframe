@@ -11,6 +11,8 @@
     "dev:mock": "concurrently -n web,api \"vite\" \"MOCK=1 node --watch server/server.mjs\"",
     "test": "node server/sessionCookie.test.mjs && node server/validate.test.mjs && node server/crm.test.mjs && tsx --import ./scripts/test-globals.ts src/foundationColor.test.ts && tsx --import ./scripts/test-globals.ts src/logoSvg.test.ts && tsx --import ./scripts/test-globals.ts src/componentFields.test.ts && tsx --import ./scripts/test-globals.ts src/foundationApply.test.ts && tsx --import ./scripts/test-globals.ts src/componentLayout.test.ts && tsx --import ./scripts/test-globals.ts src/componentKit.test.ts && tsx --import ./scripts/test-globals.ts src/componentVariants.test.ts && tsx --import ./scripts/test-globals.ts src/components.test.ts && tsx --import ./scripts/test-globals.ts src/emailTemplates.test.ts && tsx --import ./scripts/test-globals.ts src/frameExport.test.ts && tsx --import ./scripts/test-globals.ts src/frameSizing.test.ts && tsx --import ./scripts/test-globals.ts src/projectFile.test.ts && tsx --import ./scripts/test-globals.ts src/emailComponentKits.test.ts && tsx --import ./scripts/test-globals.ts src/emailDocument.test.ts && tsx --import ./scripts/test-globals.ts src/emailContrast.test.ts && tsx --import ./scripts/test-globals.ts src/emailProjectMigrate.test.ts && tsx --import ./scripts/test-globals.ts src/emailMergeTags.test.ts && tsx --import ./scripts/test-globals.ts src/emailSendExport.test.ts && node scripts/email-html-snapshot.mjs && node server/chat.test.mjs && node server/server.test.mjs && node server/keys.test.mjs",
     "test:capture": "node server/capture.itest.mjs",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
     "build": "tsc --noEmit && vite build",
     "fa:install": "node scripts/install-fontawesome-pro.mjs"
   },
@@ -28,6 +30,7 @@
     "ws": "^8.23.2"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "*",

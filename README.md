@@ -55,6 +55,8 @@ npm run dev:mock
 |---------|---------|
 | `npm run build` | Typecheck and production build |
 | `npm test` | Unit tests (validate, chat, server) |
+| `npm run test:e2e` | Browser E2E tests (Playwright; starts mock API + Vite) |
+| `npm run test:e2e:ui` | Playwright UI mode (debug E2E locally) |
 | `npm run test:capture` | Integration test for browser capture (needs Chrome) |
 
 ## Configuration
